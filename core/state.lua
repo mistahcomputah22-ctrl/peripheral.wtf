@@ -1,0 +1,320 @@
+--!optimize 2
+--!nocheck
+
+return function(Ctx)
+    local Services    = Ctx.Services
+    local Lighting    = Services.Lighting
+    local LocalPlayer = Services.LocalPlayer
+    local RGB         = Ctx.Math.RGB
+    local Constants   = Ctx.Constants
+
+    local State = {
+        FrameTimer          = tick(),
+        FrameCounter        = 0,
+        FPS                 = 60,
+        lastWatermarkString = "",
+
+        Connections = {
+            renderConn         = nil,
+            inputBeganConn     = nil,
+            inputEndedConn     = nil,
+            cameraConn         = nil,
+            playerAddedConn    = nil,
+            playerRemovingConn = nil,
+            predConn           = nil,
+            cameraStepConn     = nil,
+            charAppearedConn   = nil,
+            charGunConn        = nil,
+            charClassConn      = nil,
+        },
+
+        RayParams           = RaycastParams.new(),
+        IgnoreList          = {},
+        VisibilityCache     = {},
+        VisPosThreshold     = 1.0,
+        VisCacheTTL         = 0.20,
+        MaxRaycastsPerFrame = 5,
+        MaxAimbotRaycasts   = 5,
+        RaycastCount        = 0,
+        AimbotRaycastCount  = 0,
+        VisibilityFrame     = 0,
+
+        HealthCache = {},
+        WeaponCache = {},
+
+        lightingSnapshot = {
+            Brightness     = Lighting.Brightness,
+            ClockTime      = Lighting.ClockTime,
+            FogEnd         = Lighting.FogEnd,
+            FogStart       = Lighting.FogStart,
+            GlobalShadows  = Lighting.GlobalShadows,
+            Ambient        = Lighting.Ambient,
+            OutdoorAmbient = Lighting.OutdoorAmbient,
+        },
+        customLightMode         = false,
+        lightingMode            = "Main Menu",
+        actualLightingMode      = nil,
+        originalLightingSetMode = nil,
+        AR2Lighting             = nil,
+
+        CurrentTarget          = nil,
+        CurrentTargetPart      = nil,
+        CurrentTargetScreenPos = nil,
+        AimbotActive           = false,
+        Prediction             = { Players = {} },
+        PlayerClass            = nil,
+        playerClass            = nil,
+
+        originalFire         = nil,
+        originalFireFunction = nil,
+        originalRecoilUpval  = nil,
+        originalSpreadUpval  = nil,
+        originalFireModes    = {},
+        unlockFiremodes      = false,
+        bulletSpeed          = 4700,
+        triggerbotShooting   = false,
+        perfectSilentAim     = true,
+
+        originalPenaltyFunc  = nil,
+        originalPenaltyUpval = nil,
+        originalPenaltyIdx   = nil,
+
+        instantReloadEnabled = false,
+        originalOnReload     = nil,
+        reloadHooked         = false,
+
+        allFireModes       = false,
+        allFireModes_table = { "Automatic", "Semiautomatic", "Burst" },
+        allFireModesConn   = nil,
+        gunEquipConn       = nil,
+        reloadEquipConn    = nil,
+        fireModeEquipConn  = nil,
+
+        equipAnywhere       = false,
+        equipAnywhereHooked = false,
+
+        magicEnabled    = false,
+        magicRange      = 1500,
+        magicScanRadius = 8,
+
+        originalUsername = LocalPlayer.Name,
+        spoofedUsername  = LocalPlayer.Name,
+
+        charEnabled  = false,
+        charColor    = RGB(255, 0, 0),
+        charMaterial = Enum.Material.ForceField,
+        charOriginal = {},
+
+        gunEnabled  = false,
+        gunColor    = RGB(255, 255, 255),
+        gunMaterial = Enum.Material.Plastic,
+        gunOriginal = {},
+
+        hitSoundEnabled = false,
+        hitSoundVolume  = 0.7,
+        hitSound        = nil,
+
+        hiddenTrees   = {},
+        hiddenFoliage = {},
+
+        wallbangTagConn = nil,
+        wallbangTagged  = {},
+
+        FOVCircle       = Drawing.new("Circle"),
+        SnapLine        = Drawing.new("Line"),
+        chLines         = {},
+        hmLines         = {},
+        chDot           = Drawing.new("Circle"),
+        chDotOutline    = Drawing.new("Circle"),
+        chCircle        = Drawing.new("Circle"),
+        chCircleOutline = Drawing.new("Circle"),
+        visText         = Drawing.new("Text"),
+        spinAngle       = 0,
+        customFOVActive = false,
+        fovTweenConn    = nil,
+
+        ESPObjects              = {},
+        CorpseESP               = {},
+        corpseListenerInstalled = false,
+        AR2CharacterCache       = {},
+        VelocityTracker         = {},
+
+        VehicleESPObjects = {},
+        vehicleESPConns   = {},
+
+        wallbangDepth     = 80,
+        wallbangFalloff   = 0.6,
+        wallbangMaterials = Constants.WallbangMaterials,
+        KillInsults       = Constants.KillInsults,
+        CrashBanPackets   = Constants.CrashBanPackets,
+        BanPackets        = Constants.BanPackets,
+        CharacterTargets  = Constants.CharacterTargets,
+        RandomParts       = Constants.RandomParts,
+    }
+
+    local globals = {
+        ESP = {
+            Enabled           = true,
+            Box               = true,
+            BoxFilled         = false,
+            BoxColor          = RGB(255, 255, 255),
+            CornerBox         = false,
+            CornerColor       = RGB(255, 255, 255),
+            ShowName          = true,
+            ShowDistance      = true,
+            NameColor         = RGB(255, 255, 255),
+            HealthBar         = true,
+            HealthText        = true,
+            HealthLowColor    = RGB(255, 50, 50),
+            HealthNormalColor = RGB(50, 255, 50),
+            EquippedItem      = true,
+            Tracers           = false,
+            TracerColor       = RGB(0, 0, 255),
+            TracerOrigin      = "Bottom",
+            MaxDistance       = 2000,
+        },
+
+        VehicleESP = {
+            Enabled        = false,
+            MaxDistEnabled = true,
+            MaxDistance    = 1000,
+            ShowNames      = true,
+            ShowDistance   = true,
+            NameColor      = RGB(255, 255, 255),
+        },
+
+        NoDamageTint  = { Enabled = false },
+        SkyboxEnabled = false,
+        CurrentSkybox = "Purple Nebula",
+
+        Corpse = {
+            Enabled       = true,
+            ShowName      = true,
+            ShowDistance  = false,
+            DistanceCheck = false,
+            MaxDistance   = 2000,
+            Color         = RGB(255, 60, 60),
+        },
+
+        Chams = {
+            Enabled             = false,
+            Color               = RGB(255, 0, 255),
+            FillTransparency    = 0.5,
+            OutlineColor        = RGB(255, 255, 255),
+            OutlineTransparency = 0,
+            VisibleOnly         = false,
+            TeamCheck           = true,
+        },
+
+        Aimbot = {
+            Enabled       = false,
+            Key           = Enum.UserInputType.MouseButton2,
+            Mode          = "FOV",
+            FOV           = 150,
+            Sensitivity   = 50,
+            Priority      = { "Head" },
+            TeamCheck     = true,
+            VisibleOnly   = true,
+            Prediction    = false,
+            ShowFOV       = true,
+            FOVColor      = RGB(0, 0, 255),
+            ShowSnapLines = false,
+            SnapLineColor = RGB(0, 0, 255),
+        },
+
+        SilentAim = {
+            Enabled       = false,
+            TargetPart    = "Head",
+            FOV           = 150,
+            TargetMaxDist = 2050,
+            TeamCheck     = false,
+            VisibleCheck  = false,
+            Prediction    = true,
+        },
+
+        Triggerbot = {
+            Enabled       = false,
+            TargetPart    = "Head",
+            FOV           = 120,
+            MaxDistance   = 2050,
+            DistanceCheck = true,
+            VisibleCheck  = true,
+            TeamCheck     = true,
+            FireRate      = 0,
+        },
+
+        MagicAim = {
+            on             = false,
+            fov            = 250,
+            ignoreFov      = false,
+            maxDist        = 1200,
+            maxBend        = 180,
+            part           = "Head",
+            visCheck       = false,
+            dropComp       = true,
+            bulletSpeed    = 0,
+            killSpread     = true,
+            originShift    = true,
+            redirectChance = 100,
+        },
+
+        MagicBullet = {
+            searchRadius = 10,
+            forwardNudge = 1,
+        },
+
+        Wallbang = { Enabled = false },
+
+        Crosshair = {
+            Enabled        = true,
+            Style          = "Cross",
+            Size           = 8,
+            Thickness      = 1.5,
+            Gap            = 4,
+            Color          = RGB(0, 0, 255),
+            OutlineColor   = RGB(0, 0, 0),
+            Outline        = true,
+            Dot            = false,
+            DotSize        = 2,
+            Spin           = false,
+            FollowMouse    = false,
+            ShowVisibility = true,
+        },
+
+        Hitmarker = {
+            Enabled   = false,
+            Size      = 8,
+            Outline   = true,
+            Sound     = false,
+            Color     = RGB(255, 255, 255),
+            KillColor = RGB(255, 80, 80),
+            Duration  = 0.25,
+        },
+
+        Tracer = {
+            Enabled      = true,
+            Color        = RGB(0, 0, 255),
+            Transparency = 0,
+            Lifetime     = 0.4,
+        },
+
+        Lighting = {
+            FullBright   = false,
+            NoFog        = false,
+            Ambient      = false,
+            AmbientColor = RGB(255, 255, 255),
+            CustomTime   = false,
+            TimeValue    = 12,
+        },
+
+        KillSay           = { Enabled = false },
+        ZombieCircle      = { Enabled = false, Radius = 8, Speed = 90 },
+        zombieList        = {},
+        GlobalFlinchMod   = 1,
+        PredictionEnabled = false,
+        BulletDropEnabled = false,
+    }
+
+    Ctx.State   = State
+    Ctx.globals = globals
+end

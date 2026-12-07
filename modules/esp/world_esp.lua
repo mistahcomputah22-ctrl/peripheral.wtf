@@ -1,0 +1,316 @@
+--!optimize 2
+--!nocheck
+
+return function(Ctx)
+    local Services      = Ctx.Services
+    local Players       = Services.Players
+    local Workspace     = Services.Workspace
+    local LocalPlayer   = Services.LocalPlayer
+    local clamp         = Ctx.Math.clamp
+    local V3            = Ctx.Math.V3
+    local RGB           = Ctx.Math.RGB
+    local mfloor        = Ctx.Math.mfloor
+    local msqrt         = Ctx.Math.msqrt
+    local State         = Ctx.State
+    local globals       = Ctx.globals
+    local WorldToScreen = Ctx.Utils.WorldToScreen
+    local applyProps    = Ctx.Utils.applyProps
+    local ESP           = Ctx.ESP
+    local setrenderproperty = setrenderproperty
+
+    local function makeLabel(size, zindex)
+        local t = Drawing.new("Text")
+        t.Size         = size or 13
+        t.Font         = 2
+        t.Center       = true
+        t.Outline      = true
+        t.OutlineColor = RGB(0, 0, 0)
+        t.ZIndex       = zindex or 5
+        t.Visible      = false
+        return t
+    end
+
+    local function setVis(data, vis)
+        if data._vis ~= vis then
+            data._vis = vis
+            setrenderproperty(data.Draw, "Visible", vis)
+        end
+    end
+
+    local function setTextCached(data, text)
+        if data._text ~= text then
+            data._text = text
+            setrenderproperty(data.Draw, "Text", text)
+        end
+    end
+
+    local function setColorCached(data, color)
+        if data._color ~= color then
+            data._color = color
+            setrenderproperty(data.Draw, "Color", color)
+        end
+    end
+
+    local function addCorpseESP(corpse)
+        if corpse.Name == "Zombie" or corpse.Name:sub(1, 8) == "Infected" then return end
+        if State.CorpseESP[corpse] then return end
+        if not State.ESPObjects[Players:FindFirstChild(corpse.Name)] then return end
+
+        if not corpse.PrimaryPart then
+            task.spawn(function()
+                repeat task.wait() until corpse.PrimaryPart or not corpse.Parent
+                if corpse.Parent then addCorpseESP(corpse) end
+            end)
+            return
+        end
+
+        local draw = makeLabel(13, 5)
+        State.CorpseESP[corpse] = {
+            Draw  = draw,
+            Label = draw,
+            Name  = corpse.Name,
+            _vis  = false,
+            _text = nil,
+            _color = nil,
+        }
+    end
+
+    local function RemoveCorpseESP(corpse)
+        local data = State.CorpseESP[corpse]
+        if not data then return end
+        if data.Draw then
+            pcall(function() data.Draw:Remove() end)
+        end
+        State.CorpseESP[corpse] = nil
+    end
+
+    local corpseListenerInstalled = false
+    local function setupCorpseListener()
+        if corpseListenerInstalled then return end
+        local corps = Workspace:FindFirstChild("Corpses")
+        if not corps then return end
+        corpseListenerInstalled = true
+        for _, corpse in ipairs(corps:GetChildren()) do addCorpseESP(corpse) end
+        corps.ChildAdded:Connect(addCorpseESP)
+        corps.ChildRemoved:Connect(RemoveCorpseESP)
+        corps.AncestryChanged:Connect(function()
+            if not corps.Parent then corpseListenerInstalled = false end
+        end)
+    end
+
+    Workspace.ChildAdded:Connect(function(child)
+        if child.Name == "Corpses" then
+            task.wait(0.1)
+            setupCorpseListener()
+        end
+    end)
+    setupCorpseListener()
+
+    local function resolveVehiclePart(vehicle)
+        return vehicle:FindFirstChild("Base")
+            or vehicle:FindFirstChild("Chassis")
+            or vehicle:FindFirstChild("Body")
+            or vehicle.PrimaryPart
+            or vehicle:FindFirstChildOfClass("BasePart")
+    end
+
+    local function createVehicleESP(vehicle)
+        if State.VehicleESPObjects[vehicle] then return end
+        local draw = applyProps(Drawing.new("Text"), {
+            Size         = 14,
+            Font         = 2,
+            Center       = true,
+            Outline      = true,
+            OutlineColor = RGB(0, 0, 0),
+            ZIndex       = 10,
+            Visible      = false,
+        })
+        State.VehicleESPObjects[vehicle] = {
+            Draw  = draw,
+            Part  = resolveVehiclePart(vehicle),
+            _vis  = false,
+            _text = nil,
+            _color = nil,
+            _transQ = nil,
+        }
+    end
+
+    local function destroyVehicleESP(vehicle)
+        local data = State.VehicleESPObjects[vehicle]
+        if not data then return end
+        pcall(function() data.Draw:Remove() end)
+        State.VehicleESPObjects[vehicle] = nil
+    end
+
+    local function destroyAllVehicleESPs()
+        for vehicle in next, State.VehicleESPObjects do
+            destroyVehicleESP(vehicle)
+        end
+    end
+
+    local function initVehicleESP()
+        local vehicles = Workspace:FindFirstChild("Vehicles")
+        if not vehicles then return end
+
+        for _, conn in ipairs(State.vehicleESPConns) do pcall(function() conn:Disconnect() end) end
+        table.clear(State.vehicleESPConns)
+
+        table.insert(State.vehicleESPConns, vehicles.ChildAdded:Connect(createVehicleESP))
+        table.insert(State.vehicleESPConns, vehicles.ChildRemoved:Connect(function(vehicle)
+            destroyVehicleESP(vehicle)
+            if State.vehicleConfigCache then
+                State.vehicleConfigCache[vehicle] = nil
+            end
+        end))
+
+        for _, vehicle in ipairs(vehicles:GetChildren()) do createVehicleESP(vehicle) end
+    end
+
+    task.spawn(function()
+        local attempts = 0
+        repeat
+            task.wait(1)
+            attempts += 1
+            if Workspace:FindFirstChild("Vehicles") then initVehicleESP(); break end
+        until attempts >= 30
+    end)
+
+    Workspace.ChildAdded:Connect(function(child)
+        if child.Name == "Vehicles" then task.wait(0.1); initVehicleESP() end
+    end)
+
+    Workspace.ChildRemoved:Connect(function(child)
+        if child.Name == "Vehicles" then
+            destroyAllVehicleESPs()
+            for _, conn in ipairs(State.vehicleESPConns) do pcall(function() conn:Disconnect() end) end
+            table.clear(State.vehicleESPConns)
+        end
+    end)
+
+    local function renderWorldESP()
+        local Camera = Services.Camera
+        if not Camera then return end
+        local camPos = Camera.CFrame.Position
+
+        if not globals.VehicleESP.Enabled then
+            for _, data in next, State.VehicleESPObjects do
+                setVis(data, false)
+            end
+        else
+            local vCfg        = globals.VehicleESP
+            local vMaxDist    = vCfg.MaxDistance
+            local vMaxDistSq  = vMaxDist * vMaxDist
+            for vehicle, data in next, State.VehicleESPObjects do
+                if not vehicle.Parent then destroyVehicleESP(vehicle); continue end
+
+                local base = data.Part
+                if not base or not base:IsA("BasePart") or not base.Parent then
+                    base = resolveVehiclePart(vehicle)
+                    data.Part = base
+                end
+                if not base then
+                    setVis(data, false); continue
+                end
+
+                local bpos   = base.Position
+                local dx     = bpos.X - camPos.X
+                local dy     = bpos.Y - camPos.Y
+                local dz     = bpos.Z - camPos.Z
+                local distSq = dx * dx + dy * dy + dz * dz
+
+                if vCfg.MaxDistEnabled and distSq > vMaxDistSq then
+                    setVis(data, false); continue
+                end
+
+                local distance            = msqrt(distSq)
+                local screenPos, onScreen = WorldToScreen(bpos)
+                if not onScreen then
+                    setVis(data, false); continue
+                end
+
+                local labelKey = mfloor(distance) * 4
+                    + (vCfg.ShowNames and 2 or 0) + (vCfg.ShowDistance and 1 or 0)
+                if labelKey ~= data._labelKey then
+                    data._labelKey = labelKey
+                    local parts = {}
+                    if vCfg.ShowNames    then parts[#parts + 1] = vehicle.Name end
+                    if vCfg.ShowDistance then parts[#parts + 1] = "[" .. mfloor(distance) .. " studs]" end
+                    data._label = table.concat(parts, " ")
+                end
+                local label = data._label
+                if label == "" then
+                    setVis(data, false); continue
+                end
+
+                local transQ = mfloor(clamp(distance / math.max(vMaxDist, 1), 0, 0.7) * 20) / 20
+
+                setTextCached(data, label)
+                setColorCached(data, vCfg.NameColor)
+                if data._transQ ~= transQ then
+                    data._transQ = transQ
+                    setrenderproperty(data.Draw, "Transparency", transQ)
+                end
+                setrenderproperty(data.Draw, "Position", screenPos)
+                setVis(data, true)
+            end
+        end
+
+        if not globals.Corpse.Enabled then
+            for _, data in pairs(State.CorpseESP) do
+                setVis(data, false)
+            end
+            return
+        end
+
+        local cCfg = globals.Corpse
+        local corpseMaxSq = cCfg.MaxDistance * cCfg.MaxDistance
+        for corpse, data in pairs(State.CorpseESP) do
+            if not corpse.Parent or not corpse.PrimaryPart then
+                setVis(data, false); continue
+            end
+
+            local worldPos = corpse.PrimaryPart.Position + V3(0, 1.5, 0)
+            local dx = worldPos.X - camPos.X
+            local dy = worldPos.Y - camPos.Y
+            local dz = worldPos.Z - camPos.Z
+            local distSq = dx * dx + dy * dy + dz * dz
+
+            if cCfg.DistanceCheck and distSq > corpseMaxSq then
+                setVis(data, false); continue
+            end
+
+            local sp, onScreen = WorldToScreen(worldPos)
+            if not onScreen then
+                setVis(data, false); continue
+            end
+
+            local labelKey = (cCfg.ShowName and 2 or 0) + (cCfg.ShowDistance and 1 or 0)
+            if cCfg.ShowDistance then
+                labelKey = labelKey * 100000 + mfloor(msqrt(distSq))
+            end
+            if labelKey ~= data._labelKey then
+                data._labelKey = labelKey
+                local nameStr = cCfg.ShowName and data.Name or ""
+                local distStr = ""
+                if cCfg.ShowDistance then
+                    distStr = " [" .. mfloor(msqrt(distSq)) .. "m]"
+                end
+                data._label = nameStr .. distStr
+            end
+            if data._label == "" then
+                setVis(data, false); continue
+            end
+
+            setTextCached(data, data._label)
+            setColorCached(data, cCfg.Color)
+            setrenderproperty(data.Draw, "Position", sp)
+            setVis(data, true)
+        end
+    end
+
+    ESP.CorpseContainer       = nil
+    ESP.RemoveCorpseESP       = RemoveCorpseESP
+    ESP.initVehicleESP        = initVehicleESP
+    ESP.destroyAllVehicleESPs = destroyAllVehicleESPs
+    ESP.renderWorldESP        = renderWorldESP
+end

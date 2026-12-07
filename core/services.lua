@@ -1,0 +1,99 @@
+--!optimize 2
+--!nocheck
+
+return function(Ctx)
+    local Players           = game:GetService("Players")
+    local RunService        = game:GetService("RunService")
+    local UserInputService  = game:GetService("UserInputService")
+    local CollectionService = game:GetService("CollectionService")
+    local Lighting          = game:GetService("Lighting")
+    local Workspace         = game:GetService("Workspace")
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local LocalPlayer       = Players.LocalPlayer
+
+    local Services = {
+        Players           = Players,
+        RunService        = RunService,
+        UserInputService  = UserInputService,
+        CollectionService = CollectionService,
+        Lighting          = Lighting,
+        Workspace         = Workspace,
+        ReplicatedStorage = ReplicatedStorage,
+        LocalPlayer       = LocalPlayer,
+        Camera            = Workspace.CurrentCamera,
+    }
+
+    Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+        Services.Camera = Workspace.CurrentCamera
+    end)
+
+    local V2 = Vector2.new
+    local V3 = Vector3.new
+
+    local Math = {
+        clamp  = math.clamp,
+        huge   = math.huge,
+        V2     = V2,
+        V3     = V3,
+        RGB    = Color3.fromRGB,
+        mfloor = math.floor,
+        mabs   = math.abs,
+        msqrt  = math.sqrt,
+    }
+
+    local Configs = ReplicatedStorage:WaitForChild("Client"):WaitForChild("Configs")
+
+    local function resolveModule(name: string): any
+        local mod = Configs:FindFirstChild(name)
+        if not mod then return nil end
+        local ok, data = pcall(require, mod)
+        return ok and data or nil
+    end
+
+    local ItemData = resolveModule("ItemData") or {}
+    local Globals  = resolveModule("globals") or {}
+
+    local function getWeaponPhysics(weaponName: string): (number, number)
+        local fireConfig = ItemData[weaponName] and ItemData[weaponName].FireConfig
+        local velocity   = fireConfig and fireConfig.MuzzleVelocity
+        local speed      = (type(velocity) == "number" and velocity > 100) and velocity or 4700
+        local gravity    = (type(Globals.ProjectileGravity) == "number" and Globals.ProjectileGravity) or -31.392
+        return speed, gravity
+    end
+
+    local function WorldToScreen(pos)
+        local cam = Services.Camera
+        if not cam then return V2(0, 0), false, 0 end
+        local p, vis = cam:WorldToViewportPoint(pos)
+        local z = p.Z
+        return V2(p.X, p.Y), vis and z > 0, z
+    end
+
+    local function applyProps(obj, props)
+        local isRender = isrenderobj(obj)
+        for k, v in pairs(props) do
+            if isRender then
+                setrenderproperty(obj, k, v)
+            else
+                obj[k] = v
+            end
+        end
+        return obj
+    end
+
+    Ctx.Services = Services
+    Ctx.Math     = Math
+    Ctx.Utils    = {
+        resolveModule    = resolveModule,
+        getWeaponPhysics = getWeaponPhysics,
+        WorldToScreen    = WorldToScreen,
+        applyProps       = applyProps,
+    }
+
+    Ctx.World   = Ctx.World   or {}
+    Ctx.Visuals = Ctx.Visuals or {}
+    Ctx.Misc    = Ctx.Misc    or {}
+    Ctx.ESP     = Ctx.ESP     or {}
+    Ctx.Combat  = Ctx.Combat  or {}
+    Ctx.UI      = Ctx.UI      or {}
+end
