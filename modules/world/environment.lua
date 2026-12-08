@@ -370,16 +370,6 @@ return function(Ctx)
 
     State.AR2Lighting = findAR2Lighting()
 
-    if not State.AR2Lighting then
-        pcall(function()
-            game:GetService("StarterGui"):SetCore("SendNotification", {
-                Title    = "peripheral.wtf",
-                Text     = "Custom Lighting module not found",
-                Duration = 5,
-            })
-        end)
-    end
-
     local function setCustomLightingMode(mode)
         if not State.AR2Lighting or not State.originalLightingSetMode then return end
         pcall(State.originalLightingSetMode, State.AR2Lighting, mode or "Main Menu")
