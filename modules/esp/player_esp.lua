@@ -34,6 +34,9 @@ return function(Ctx)
     local BOT_OFF   = 2.36
     local ROOT_FRAC = TOP_OFF / (TOP_OFF + BOT_OFF)
 
+    -- Boxes / health bars beyond this range are sub-pixel clutter anyway.
+    local FAR_RENDER_LIMIT = 1500
+
     local function propCache(data, obj)
         local c = data._c[obj]
         if not c then
@@ -515,6 +518,7 @@ return function(Ctx)
             end
 
             local distance = msqrt(distSq)
+            local nearRange = distance <= FAR_RENDER_LIMIT
 
             local topRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y + TOP_OFF, rootPos.Z))
             local botRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y - BOT_OFF, rootPos.Z))
@@ -571,7 +575,7 @@ return function(Ctx)
             end
 
             local hpRatio, hpCol, hpText
-            if showHPBar or showHPText then
+            if nearRange and (showHPBar or showHPText) then
                 local ar2Char = State.AR2CharacterCache[player.UserId]
                 local hp, mhp = getCachedHealth(player, data, ar2Char)
                 hpRatio = hp / mhp
@@ -593,7 +597,7 @@ return function(Ctx)
                 end
             end
 
-            if showBox then
+            if showBox and nearRange then
                 drawLine(data, data.BoxTop,    left,  top, right, top, boxColor)
                 drawLine(data, data.BoxBottom, left,  bot, right, bot, boxColor)
                 drawLine(data, data.BoxLeft,   left,  top, left,  bot, boxColor)
@@ -605,7 +609,7 @@ return function(Ctx)
                 setVis(data, data.BoxRight, false)
             end
 
-            if showFilled then
+            if showFilled and nearRange then
                 setColor(data, data.BoxFilled, boxColor)
                 setrenderproperty(data.BoxFilled, "PointA", V2(left, top))
                 setrenderproperty(data.BoxFilled, "PointB", V2(right, top))
@@ -616,7 +620,7 @@ return function(Ctx)
                 setVis(data, data.BoxFilled, false)
             end
 
-            if showCorner then
+            if showCorner and nearRange then
                 local cw = math.max(height * 0.07, (right - left) * 0.25)
                 local ch = math.max(height * 0.07, (bot - top) * 0.25)
                 drawLine(data, data.CornerTLH, left,  top, left + cw, top, cornerColor)

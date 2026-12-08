@@ -166,25 +166,76 @@ return function(Ctx)
         if moveAmount.Magnitude > maxStep then moveAmount = moveAmount.Unit * maxStep end
     end
 
-    local function TriggerAction(state)
-        local cls = State.playerClass or FetchPlayerClass()
-        if not cls then return end
-        pcall(function()
+    local ReplicatedStorage = Services.ReplicatedStorage
+
+    local function getTriggerClass()
+        local cls = FetchPlayerClass()
+        if cls and cls.Character and cls.Character.Actions then return cls end
+
+        local ok, pc = pcall(function()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
+        end)
+        if ok and pc and pc.Character and pc.Character.Actions then
+            State.PlayerClass = pc
+            State.playerClass = pc
+            return pc
+        end
+        return nil
+    end
+
+    local function TriggerAction(state, cls)
+        cls = cls or getTriggerClass()
+        if not cls or not cls.Character or not cls.Character.Actions then return false end
+        local ok = pcall(function()
             cls.Character.Actions.UseItem(cls.Character, state)
         end)
+        return ok
+    end
+
+    local function getFireMode(cls)
+        local item = cls and cls.Character and cls.Character.EquippedItem
+        if not item then return nil end
+        local inner = rawget(item, "__item") or item
+        local mode = rawget(item, "FireMode")
+        if mode == nil and type(inner) == "table" then mode = rawget(inner, "FireMode") end
+        return type(mode) == "string" and mode or nil
+    end
+
+    local function isAutomatic(cls)
+        local mode = getFireMode(cls)
+        if not mode then return false end
+        local lower = mode:lower()
+        -- "Semiautomatic" also contains "auto", so exclude it explicitly.
+        return lower:find("auto", 1, true) ~= nil and lower:find("semi", 1, true) == nil
     end
 
     local function RunTriggerbot(mousePos, camPos)
-        if not globals.Triggerbot.Enabled then
+        local tb = globals.Triggerbot
+        if not tb.Enabled then
             if State.triggerbotShooting then
                 State.triggerbotShooting = false
-                TriggerAction("End")
+                TriggerAction("End", State.triggerbotClass)
             end
-            State.playerClass = nil
+            State.triggerbotClass      = nil
+            State.triggerbotItem       = nil
+            State.triggerbotPulseToken = nil
             return
         end
 
-        if not State.playerClass then FetchPlayerClass() end
+        local cls = getTriggerClass()
+        if not cls then return end
+        State.triggerbotClass = cls
+
+        local item = cls.Character and cls.Character.EquippedItem
+        if not item then
+            State.triggerbotPulseToken = nil
+            State.triggerbotItem = nil
+            if State.triggerbotShooting then
+                State.triggerbotShooting = false
+                TriggerAction("End", cls)
+            end
+            return
+        end
 
         local bestPart, bestDist = nil, huge
 
@@ -193,19 +244,19 @@ return function(Ctx)
 
             local hum = data.Humanoid
             if not (data.Character and data.Character.Parent and hum and hum.Health > 0) then continue end
-            if globals.Triggerbot.TeamCheck and IsTeammate(player) then continue end
+            if tb.TeamCheck and IsTeammate(player) then continue end
 
-            local part = data.Character:FindFirstChild(globals.Triggerbot.TargetPart)
+            local part = data.Character:FindFirstChild(tb.TargetPart)
                 or data.Character:FindFirstChild("HumanoidRootPart")
             if not part then continue end
 
             local screenPos, onScreen = WorldToScreen(part.Position)
             if not onScreen then continue end
-            if (V2(screenPos.X, screenPos.Y) - mousePos).Magnitude > globals.Triggerbot.FOV then continue end
+            if (V2(screenPos.X, screenPos.Y) - mousePos).Magnitude > tb.FOV then continue end
 
             local dist3D = (part.Position - camPos).Magnitude
-            if globals.Triggerbot.DistanceCheck and dist3D > globals.Triggerbot.MaxDistance then continue end
-            if globals.Triggerbot.VisibleCheck and not IsVisible(part, data.Character, camPos, false) then continue end
+            if tb.DistanceCheck and dist3D > tb.MaxDistance then continue end
+            if tb.VisibleCheck and not IsVisible(part, data.Character, camPos, false) then continue end
 
             if dist3D < bestDist then
                 bestDist = dist3D
@@ -213,17 +264,47 @@ return function(Ctx)
             end
         end
 
-        if bestPart then
-            if not State.triggerbotShooting then
-                State.triggerbotShooting = true
-                TriggerAction("Begin")
-            end
-        else
+        if not bestPart then
+            State.triggerbotPulseToken = nil
             if State.triggerbotShooting then
                 State.triggerbotShooting = false
-                TriggerAction("End")
+                TriggerAction("End", cls)
             end
+            State.triggerbotItem = nil
+            return
         end
+
+        local now = tick()
+
+        -- New target/weapon: press the trigger and remember what we're using.
+        if not State.triggerbotShooting or State.triggerbotItem ~= item then
+            if State.triggerbotShooting then TriggerAction("End", cls) end
+            State.triggerbotShooting   = true
+            State.triggerbotItem       = item
+            State.triggerbotLastShot   = now
+            State.triggerbotPulseToken = nil
+            TriggerAction("Begin", cls)
+            return
+        end
+
+        -- Automatic weapons keep firing while Begin is held.
+        if isAutomatic(cls) then return end
+
+        -- Semi-auto / burst: release and press again at a fixed cadence.
+        local interval = (tb.FireRate and tb.FireRate > 0) and (tb.FireRate / 1000) or 0.085
+        if now - State.triggerbotLastShot < interval then return end
+
+        State.triggerbotLastShot = now
+        TriggerAction("End", cls)
+
+        local token = {}
+        State.triggerbotPulseToken = token
+        task.delay(0.02, function()
+            if not State.triggerbotShooting then return end
+            if State.triggerbotPulseToken ~= token then return end
+            State.triggerbotPulseToken = nil
+            TriggerAction("Begin", State.triggerbotClass)
+        end)
     end
 
     local function MatchesKey(input)

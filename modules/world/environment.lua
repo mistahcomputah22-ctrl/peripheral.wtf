@@ -4,11 +4,37 @@
 return function(Ctx)
     local Services          = Ctx.Services
     local Lighting          = Services.Lighting
+    local RunService        = Services.RunService
     local ReplicatedStorage = Services.ReplicatedStorage
     local RGB               = Ctx.Math.RGB
     local State             = Ctx.State
     local globals           = Ctx.globals
     local World             = Ctx.World
+
+    local applyLighting
+
+    -- Snapshot the atmosphere the first time we touch it so toggling all
+    -- lighting options back off restores the map's original haze.
+    local atmosphereSnapshot = nil
+    local function getAtmosphere()
+        local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
+        if atmo and not atmosphereSnapshot then
+            atmosphereSnapshot = {
+                Density = atmo.Density,
+                Offset  = atmo.Offset,
+                Haze    = atmo.Haze,
+                Glare   = atmo.Glare,
+            }
+        end
+        return atmo
+    end
+
+    local function setProp(inst, prop, value)
+        local ok, current = pcall(function() return inst[prop] end)
+        if ok and current ~= value then
+            pcall(function() inst[prop] = value end)
+        end
+    end
 
     local function applyNoDamageTint(enabled)
         local damageFade = Lighting:FindFirstChild("DamageFade")
@@ -16,6 +42,7 @@ return function(Ctx)
     end
 
     local Skybox = Instance.new("Sky")
+    Skybox.Name = "peripheralSkybox"
     local Skyboxes = {
         ["Purple Nebula"]   = { SkyboxBk = "rbxassetid://159454299",  SkyboxDn = "rbxassetid://159454296",  SkyboxFt = "rbxassetid://159454293",  SkyboxLf = "rbxassetid://159454286",  SkyboxRt = "rbxassetid://159454300",  SkyboxUp = "rbxassetid://159454288" },
         ["Neptune"]         = { SkyboxBk = "rbxassetid://218955819",  SkyboxDn = "rbxassetid://218953419",  SkyboxFt = "rbxassetid://218954524",  SkyboxLf = "rbxassetid://218958493",  SkyboxRt = "rbxassetid://218957134",  SkyboxUp = "rbxassetid://218950090" },
@@ -30,32 +57,53 @@ return function(Ctx)
     local function applySkybox(name)
         local s = Skyboxes[name]
         if not s then return end
-        for k, v in pairs(s) do Skybox[k] = v end
+        for k, v in pairs(s) do
+            if Skybox[k] ~= v then Skybox[k] = v end
+        end
     end
 
-    local _savedAtmosphere = nil
-    local function setSkyboxEnabled(enabled, name)
-        if enabled then
-            for _, child in ipairs(Lighting:GetChildren()) do
-                if child:IsA("Sky") and child ~= Skybox then child:Destroy() end
-            end
-            local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
-            if atmo then
-                _savedAtmosphere = { Density = atmo.Density, Offset = atmo.Offset }
-                atmo.Density = 0
-                atmo.Offset  = 0
-            end
-            applySkybox(name or "Purple Nebula")
-            Skybox.Parent = Lighting
-        else
-            Skybox.Parent = nil
-            local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
-            if atmo and _savedAtmosphere then
-                atmo.Density = _savedAtmosphere.Density
-                atmo.Offset  = _savedAtmosphere.Offset
-                _savedAtmosphere = nil
+    local savedGameSkies = {}
+
+    -- The game's lighting controller recreates/strips Sky instances whenever
+    -- it re-applies a mode, so stash map skies instead of destroying them.
+    local function hideGameSkies()
+        for _, child in ipairs(Lighting:GetChildren()) do
+            if child:IsA("Sky") and child ~= Skybox then
+                savedGameSkies[child] = true
+                child.Parent = nil
             end
         end
+    end
+
+    local function restoreGameSkies()
+        for sky in pairs(savedGameSkies) do
+            if sky then
+                pcall(function() sky.Parent = Lighting end)
+            end
+        end
+        table.clear(savedGameSkies)
+    end
+
+    local function enforceSkybox()
+        if not globals.SkyboxEnabled then return end
+        hideGameSkies()
+        if Skybox.Parent ~= Lighting then
+            Skybox.Parent = Lighting
+        end
+        applySkybox(globals.CurrentSkybox)
+    end
+
+    local function setSkyboxEnabled(enabled, name)
+        if enabled then
+            globals.SkyboxEnabled = true
+            if name then globals.CurrentSkybox = name end
+            enforceSkybox()
+        else
+            globals.SkyboxEnabled = false
+            Skybox.Parent = nil
+            restoreGameSkies()
+        end
+        if applyLighting then applyLighting() end
     end
 
     local function setRemoveClouds(enabled)
@@ -140,41 +188,125 @@ return function(Ctx)
     local function restoreLighting()
         local s = State.lightingSnapshot
         if not s then return end
-        Lighting.Brightness     = s.Brightness
-        Lighting.ClockTime      = s.ClockTime
-        Lighting.FogEnd         = s.FogEnd
-        Lighting.FogStart       = s.FogStart
-        Lighting.GlobalShadows  = s.GlobalShadows
-        Lighting.Ambient        = s.Ambient
-        Lighting.OutdoorAmbient = s.OutdoorAmbient
+        setProp(Lighting, "Brightness",        s.Brightness)
+        setProp(Lighting, "ClockTime",         s.ClockTime)
+        setProp(Lighting, "FogEnd",            s.FogEnd)
+        setProp(Lighting, "FogStart",          s.FogStart)
+        setProp(Lighting, "GlobalShadows",     s.GlobalShadows)
+        setProp(Lighting, "Ambient",           s.Ambient)
+        setProp(Lighting, "OutdoorAmbient",    s.OutdoorAmbient)
+        if s.EnvironmentDiffuseScale ~= nil then
+            setProp(Lighting, "EnvironmentDiffuseScale", s.EnvironmentDiffuseScale)
+        end
+        if s.EnvironmentSpecularScale ~= nil then
+            setProp(Lighting, "EnvironmentSpecularScale", s.EnvironmentSpecularScale)
+        end
+
+        local atmo = getAtmosphere()
+        if atmo and atmosphereSnapshot then
+            setProp(atmo, "Density", atmosphereSnapshot.Density)
+            setProp(atmo, "Offset",  atmosphereSnapshot.Offset)
+            setProp(atmo, "Haze",    atmosphereSnapshot.Haze)
+            setProp(atmo, "Glare",   atmosphereSnapshot.Glare)
+        end
     end
 
-    local function applyLighting()
+    applyLighting = function()
         local s = State.lightingSnapshot
         local l = globals.Lighting
         if not s or not l then return end
 
-        if l.FullBright then
-            Lighting.Brightness     = 2
-            Lighting.Ambient        = RGB(255, 255, 255)
-            Lighting.OutdoorAmbient = RGB(255, 255, 255)
-            Lighting.GlobalShadows  = false
+        local fullBright = l.FullBright
+        local clearAtmo  = fullBright or l.NoFog or globals.SkyboxEnabled
+
+        local brightness = s.Brightness
+        local ambient    = s.Ambient
+        local outdoor    = s.OutdoorAmbient
+        local shadows    = s.GlobalShadows
+
+        if fullBright then
+            brightness = 2
+            ambient    = RGB(255, 255, 255)
+            outdoor    = RGB(255, 255, 255)
+            shadows    = false
         elseif l.Ambient then
-            Lighting.Brightness     = s.Brightness
-            Lighting.Ambient        = l.AmbientColor
-            Lighting.OutdoorAmbient = l.AmbientColor
-            Lighting.GlobalShadows  = s.GlobalShadows
-        else
-            Lighting.Brightness     = s.Brightness
-            Lighting.Ambient        = s.Ambient
-            Lighting.OutdoorAmbient = s.OutdoorAmbient
-            Lighting.GlobalShadows  = s.GlobalShadows
+            ambient = l.AmbientColor
+            outdoor = l.AmbientColor
         end
 
-        Lighting.FogStart  = l.NoFog and 0      or s.FogStart
-        Lighting.FogEnd    = l.NoFog and 100000 or s.FogEnd
-        Lighting.ClockTime = l.CustomTime and l.TimeValue or s.ClockTime
+        setProp(Lighting, "Brightness",              brightness)
+        setProp(Lighting, "Ambient",                 ambient)
+        setProp(Lighting, "OutdoorAmbient",          outdoor)
+        setProp(Lighting, "GlobalShadows",           shadows)
+        setProp(Lighting, "FogStart",                l.NoFog and 0 or s.FogStart)
+        setProp(Lighting, "FogEnd",                  l.NoFog and 100000 or s.FogEnd)
+        setProp(Lighting, "ClockTime",               l.CustomTime and l.TimeValue or s.ClockTime)
+        setProp(Lighting, "EnvironmentDiffuseScale", fullBright and 1 or s.EnvironmentDiffuseScale)
+        setProp(Lighting, "EnvironmentSpecularScale", fullBright and 1 or s.EnvironmentSpecularScale)
+
+        local atmo = getAtmosphere()
+        if atmo and atmosphereSnapshot then
+            setProp(atmo, "Density", clearAtmo and 0 or atmosphereSnapshot.Density)
+            setProp(atmo, "Offset",  clearAtmo and 0 or atmosphereSnapshot.Offset)
+            setProp(atmo, "Haze",    clearAtmo and 0 or atmosphereSnapshot.Haze)
+            setProp(atmo, "Glare",   clearAtmo and 0 or atmosphereSnapshot.Glare)
+        end
     end
+
+    -- AR2's lighting controller rewrites Lighting/Atmosphere whenever it
+    -- re-applies a mode, so simply setting the properties once is not enough.
+    -- While any lighting option is active, keep re-asserting just that
+    -- option every frame (Heartbeat runs after the game's own updates, so we
+    -- win). Properties belonging to disabled options are never touched,
+    -- which keeps AR2's normal day/night cycle running.
+    local function enforceActiveLighting()
+        local l = globals.Lighting
+        if not l then return end
+
+        if globals.SkyboxEnabled then
+            enforceSkybox()
+        end
+
+        -- Haze lives on Atmosphere in AR2 (Lighting.Fog* alone is not enough).
+        if globals.SkyboxEnabled or l.FullBright or l.NoFog then
+            local atmo = getAtmosphere()
+            if atmo and atmosphereSnapshot then
+                setProp(atmo, "Density", 0)
+                setProp(atmo, "Offset",  0)
+                setProp(atmo, "Haze",    0)
+                setProp(atmo, "Glare",   0)
+            end
+        end
+
+        if l.FullBright then
+            setProp(Lighting, "Brightness",              2)
+            setProp(Lighting, "Ambient",                 RGB(255, 255, 255))
+            setProp(Lighting, "OutdoorAmbient",          RGB(255, 255, 255))
+            setProp(Lighting, "GlobalShadows",           false)
+            setProp(Lighting, "EnvironmentDiffuseScale", 1)
+            setProp(Lighting, "EnvironmentSpecularScale", 1)
+        elseif l.Ambient then
+            setProp(Lighting, "Ambient",        l.AmbientColor)
+            setProp(Lighting, "OutdoorAmbient", l.AmbientColor)
+        end
+
+        if l.NoFog then
+            setProp(Lighting, "FogStart", 0)
+            setProp(Lighting, "FogEnd",   100000)
+        end
+
+        if l.CustomTime then
+            setProp(Lighting, "ClockTime", l.TimeValue)
+        end
+    end
+
+    State.Connections.lightingConn = RunService.Heartbeat:Connect(function()
+        local l = globals.Lighting
+        if not l then return end
+        if globals.SkyboxEnabled or l.FullBright or l.NoFog or l.Ambient or l.CustomTime then
+            enforceActiveLighting()
+        end
+    end)
 
     local function getLightingModeValues()
         local values  = { "Main Menu" }

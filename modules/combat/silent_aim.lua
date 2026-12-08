@@ -349,8 +349,26 @@ return function(Ctx)
         State.originalFireFunction = Bullets.Fire
 
         if debug and debug.getupvalue then
-            State.originalRecoilUpval = debug.getupvalue(State.originalFireFunction, 6)
-            State.originalSpreadUpval = debug.getupvalue(State.originalFireFunction, 3)
+            -- Executors differ: some return the upvalue name then value,
+            -- others return the value only. Normalise both shapes.
+            local function readUpvalue(fn, index)
+                local ok, a, b = pcall(debug.getupvalue, fn, index)
+                if not ok then return nil end
+                if b ~= nil then return b end
+                return a
+            end
+
+            local spreadFn = readUpvalue(State.originalFireFunction, 3)
+            if type(spreadFn) == "function" then
+                State.spreadUpvalIndex    = 3
+                State.originalSpreadUpval = spreadFn
+            end
+
+            local recoilFn = readUpvalue(State.originalFireFunction, 6)
+            if type(recoilFn) == "function" then
+                State.recoilUpvalIndex    = 6
+                State.originalRecoilUpval = recoilFn
+            end
         end
 
         Bullets.Fire = function(self, playerController, weaponInstance, weaponData, origin, direction, shotId)

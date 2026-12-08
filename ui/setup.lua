@@ -85,7 +85,7 @@ return function(Ctx)
         addToggle(ESP, "ESPTracers",      "Tracers",      globals.ESP.Tracers,      function(v) globals.ESP.Tracers      = v end)
         addList(ESP, "TracerOrigin", "Tracer Origin", { "Bottom", "Center", "Mouse", "Top" }, globals.ESP.TracerOrigin,
             function(v) globals.ESP.TracerOrigin = v end)
-        addSlider(ESP, "ESPMaxDistance", "Max Distance", 100, 5000, globals.ESP.MaxDistance,
+        addSlider(ESP, "ESPMaxDistance", "Max Distance", 100, 10000, globals.ESP.MaxDistance,
             function(v) globals.ESP.MaxDistance = v end)
 
         local Chams = col1:AddSection("Chams")
@@ -226,7 +226,7 @@ return function(Ctx)
         addSlider(Magic, "WallbangFalloff", "Direction Falloff", 0, 100, State.wallbangFalloff * 100, function(v) State.wallbangFalloff = v / 100 end)
 
         local WepMods = col2:AddSection("Weapon Mods")
-        addToggle(WepMods, "NoRecoil",      "No Recoil",      false, function(v) Combat.applyNoRecoil(v) end)
+        addSlider(WepMods, "NoRecoilStrength", "No Recoil", 0, 100, 0, function(v) Combat.applyNoRecoil(v) end)
         addToggle(WepMods, "NoSpread",      "No Spread",      false, function(v) Combat.applyNoSpread(v) end)
         addToggle(WepMods, "AllFireModes",  "All Fire Modes", false, function(v) Combat.applyAllFireModes(v) end)
         addToggle(WepMods, "InstantReload", "Instant Reload", false, function(v)
@@ -244,7 +244,10 @@ return function(Ctx)
         addToggle(LightingBox, "NoFog",          "No Fog",         globals.Lighting.NoFog,       function(v) globals.Lighting.NoFog       = v; World.applyLighting() end)
         addToggle(LightingBox, "AmbientEnabled", "Custom Ambient", globals.Lighting.Ambient,     function(v) globals.Lighting.Ambient     = v; World.applyLighting() end)
         addToggle(LightingBox, "CustomTime",     "Custom Time",    globals.Lighting.CustomTime,  function(v) globals.Lighting.CustomTime  = v; World.applyLighting() end)
-        addColor(LightingBox, "AmbientColor", "Ambient Color", globals.Lighting.AmbientColor, function(v) globals.Lighting.AmbientColor = v end)
+        addColor(LightingBox, "AmbientColor", "Ambient Color", globals.Lighting.AmbientColor, function(v)
+            globals.Lighting.AmbientColor = v
+            if globals.Lighting.Ambient or globals.Lighting.FullBright then World.applyLighting() end
+        end)
         addSlider(LightingBox, "TimeValue", "Time of Day", 0, 24, globals.Lighting.TimeValue, function(v)
             globals.Lighting.TimeValue = v
             if globals.Lighting.CustomTime then World.applyLighting() end

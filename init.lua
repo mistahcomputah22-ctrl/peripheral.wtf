@@ -231,6 +231,7 @@ local function Cleanup()
     if State.Connections.inputBeganConn     then State.Connections.inputBeganConn:Disconnect() end
     if State.Connections.inputEndedConn     then State.Connections.inputEndedConn:Disconnect() end
     if State.Connections.cameraConn         then State.Connections.cameraConn:Disconnect() end
+    if State.Connections.lightingConn       then State.Connections.lightingConn:Disconnect() end
     if State.Connections.playerAddedConn    then State.Connections.playerAddedConn:Disconnect() end
     if State.Connections.playerRemovingConn then State.Connections.playerRemovingConn:Disconnect() end
     if State.fireModeEquipConn              then State.fireModeEquipConn:Disconnect() end
@@ -281,6 +282,8 @@ local function Cleanup()
     State.CurrentTargetScreenPos = nil
 
     Ctx.Combat.applyNoMuzzleFlash(false)
+    Ctx.Combat.applyNoRecoil(0)
+    Ctx.Combat.applyNoSpread(false)
     Ctx.Misc.setNoFootsteps(false)
     Ctx.Misc.applyNoSprintPenalty(false)
     Ctx.World.setSkyboxEnabled(false)
