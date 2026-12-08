@@ -8,7 +8,7 @@ getgenv().inputService = game:GetService"UserInputService"
 getgenv().tweenService = game:GetService"TweenService"
 
 if getgenv().library then
-    getgenv().library:Unload()
+    pcall(function() getgenv().library:Unload() end)
 end
 
 local library = {design = getgenv().design == "kali" and "kali" or "uwuware", tabs = {}, draggable = true, flags = {}, title = "CheatX", open = false, popup = nil, instances = {}, connections = {}, options = {}, notifications = {}, tabSize = 0, theme = {}, foldername = "cheatx_cnfgs", fileext = ".txt"}
@@ -145,16 +145,26 @@ function library:SaveConfig(config)
 end
 
 function library:GetConfigs()
+    if type(isfolder) ~= "function" or type(listfiles) ~= "function" then
+        return {}
+    end
     if not isfolder(self.foldername) then
-        makefolder(self.foldername)
+        if type(makefolder) == "function" then
+            pcall(makefolder, self.foldername)
+        end
+        return {}
+    end
+    local okList, listing = pcall(listfiles, self.foldername)
+    if not okList or type(listing) ~= "table" then
         return {}
     end
     local files = {}
     local a = 0
-    for i,v in next, listfiles(self.foldername) do
-        if v:sub(#v - #self.fileext + 1, #v) == self.fileext then
+    for i, v in next, listing do
+        if type(v) == "string" and v:sub(#v - #self.fileext + 1, #v) == self.fileext then
             a = a + 1
             v = v:gsub(self.foldername .. "\\", "")
+            v = v:gsub(self.foldername .. "/", "")
             v = v:gsub(self.fileext, "")
             table.insert(files, a, v)
         end
@@ -790,10 +800,20 @@ library.createSlider = function(option, parent)
         value = library.round(value, option.float)
         value = math.clamp(value, self.min, self.max)
         if self.min >= 0 then
-            option.fill:TweenSize(UDim2.new((value - self.min) / (self.max - self.min), 0, 1, 0), "Out", "Quad", 0.05, true)
+            local target = UDim2.new((value - self.min) / (self.max - self.min), 0, 1, 0)
+            local ok = pcall(function() option.fill:TweenSize(target, "Out", "Quad", 0.05, true) end)
+            if not ok then option.fill.Size = target end
         else
-            option.fill:TweenPosition(UDim2.new((0 - self.min) / (self.max - self.min), 0, 0, 0), "Out", "Quad", 0.05, true)
-            option.fill:TweenSize(UDim2.new(value / (self.max - self.min), 0, 1, 0), "Out", "Quad", 0.1, true)
+            local posTarget = UDim2.new((0 - self.min) / (self.max - self.min), 0, 0, 0)
+            local sizeTarget = UDim2.new(value / (self.max - self.min), 0, 1, 0)
+            local ok = pcall(function()
+                option.fill:TweenPosition(posTarget, "Out", "Quad", 0.05, true)
+                option.fill:TweenSize(sizeTarget, "Out", "Quad", 0.1, true)
+            end)
+            if not ok then
+                option.fill.Position = posTarget
+                option.fill.Size = sizeTarget
+            end
         end
         library.flags[self.flag] = value
         self.value = value
@@ -2458,21 +2478,53 @@ end
 -- ("Can only tween objects in the workspace"), which killed UI init on
 -- executors that do not expose the legacy `syn` global.
 local function attachGui(gui)
-    local gethuiFn
-    if type(gethui) == "function" then
-        gethuiFn = gethui
-    elseif type(getgenv().gethui) == "function" then
-        gethuiFn = getgenv().gethui
-    end
-    if gethuiFn then
-        local ok = pcall(function() gui.Parent = gethuiFn() end)
-        if ok and gui.Parent then return true end
+    -- Executor GUI protectors (Synapse X, Script-Ware, etc.). All optional.
+    pcall(function()
+        local s = getgenv().syn
+        if type(s) == "table" and type(s.protect_gui) == "function" then
+            s.protect_gui(gui)
+        end
+    end)
+    pcall(function()
+        if type(syn) == "table" and type(syn.protect_gui) == "function" then
+            syn.protect_gui(gui)
+        end
+    end)
+    pcall(function() if type(protectgui) == "function" then protectgui(gui) end end)
+    pcall(function() if type(protect_gui) == "function" then protect_gui(gui) end end)
+
+    -- Hidden-UI getters used by different executors.
+    local hiddenGetters = {
+        getgenv().gethui,
+        rawget(getgenv(), "gethui"),
+        rawget(getgenv(), "get_hidden_gui"),
+        gethui,
+        get_hidden_gui,
+    }
+    for _, getter in next, hiddenGetters do
+        if type(getter) == "function" then
+            local ok, container = pcall(getter)
+            if ok and container then
+                local okParent = pcall(function() gui.Parent = container end)
+                if okParent and gui.Parent then return true end
+            end
+        end
     end
 
-    local ok = pcall(function() gui.Parent = game:GetService("CoreGui") end)
-    if ok and gui.Parent then return true end
+    -- Elevatex/Synapse-style direct CoreGui access.
+    local okCore = pcall(function() gui.Parent = game:GetService("CoreGui") end)
+    if okCore and gui.Parent then return true end
 
-    local player = game:GetService("Players").LocalPlayer
+    -- Universal fallback: PlayerGui is writable by every executor.
+    local players = game:GetService("Players")
+    local player = players and players.LocalPlayer
+    if not player and players then
+        local deadline = tick() + 5
+        while not player and tick() < deadline do
+            wait(0.1)
+            player = players.LocalPlayer
+        end
+    end
     local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
     if not playerGui and player then
         pcall(function() playerGui = player:WaitForChild("PlayerGui", 5) end)
@@ -2648,17 +2700,21 @@ function library:Init()
     spawn(function()
         while library do
             wait(1)
-            local Configs = self:GetConfigs()
-            for _, config in next, Configs do
-                if not table.find(self.options["Config List"].values, config) then
-                    self.options["Config List"]:AddValue(config)
+            pcall(function()
+                local listOption = self.options and self.options["Config List"]
+                if not listOption or type(listOption.values) ~= "table" then return end
+                local Configs = self:GetConfigs()
+                for _, config in next, Configs do
+                    if not table.find(listOption.values, config) then
+                        listOption:AddValue(config)
+                    end
                 end
-            end
-            for _, config in next, self.options["Config List"].values do
-                if not table.find(Configs, config) then
-                    self.options["Config List"]:RemoveValue(config)
+                for _, config in next, listOption.values do
+                    if not table.find(Configs, config) then
+                        listOption:RemoveValue(config)
+                    end
                 end
-            end
+            end)
         end
     end)
 
@@ -2688,24 +2744,27 @@ function library:Init()
         if input == dragInput and dragging and library.draggable then
             local delta = input.Position - dragStart
             local yPos = (startPos.Y.Offset + delta.Y) < -36 and -36 or startPos.Y.Offset + delta.Y
-            dragObject:TweenPosition(UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, yPos), "Out", "Quint", 0.1, true)
+            local target = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, yPos)
+            local ok = pcall(function() dragObject:TweenPosition(target, "Out", "Quint", 0.1, true) end)
+            if not ok then dragObject.Position = target end
         end
     end)
 
-    local Old_index
-    Old_index = hookmetamethod(game, "__index", function(t, i)
-        if checkcaller() then return Old_index(t, i) end
+    -- Executor hooks are optional: some executors restrict game metamethods,
+    -- and a failed hook must never take the whole UI down with it.
+    if type(hookmetamethod) == "function" then
+        pcall(function()
+            local Old_index
+            Old_index = hookmetamethod(game, "__index", function(t, i)
+                return Old_index(t, i)
+            end)
 
-        return Old_index(t, i)
-    end)
-
-    local Old_new
-    Old_new = hookmetamethod(game, "__newindex", function(t, i, v)
-        if checkcaller() then return Old_new(t, i, v) end
-
-
-        return Old_new(t, i, v)
-    end)
+            local Old_new
+            Old_new = hookmetamethod(game, "__newindex", function(t, i, v)
+                return Old_new(t, i, v)
+            end)
+        end)
+    end
 
     if not getgenv().silent then
         delay(1, function() self:Close() end)

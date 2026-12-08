@@ -6,8 +6,13 @@ if getgenv().CheatLoaded then
 end
 getgenv().CheatLoaded = true
 
-for _, connection in next, getconnections(game:GetService("ScriptContext").Error) do
-    connection:Disable()
+if type(getconnections) == "function" then
+    local okConns, conns = pcall(getconnections, game:GetService("ScriptContext").Error)
+    if okConns and type(conns) == "table" then
+        for _, connection in next, conns do
+            pcall(function() connection:Disable() end)
+        end
+    end
 end
 
 local function resolveBaseDir()
