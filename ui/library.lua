@@ -2442,19 +2442,64 @@ function library:Close()
             self.popup:Close()
         end
         self.main.Visible = self.open
+        -- Re-sync the tab highlight once the menu is actually visible, in
+        -- case tab sizes were not measurable while it was hidden.
+        if self.open and self.currentTab and self.currentTab.button then
+            pcall(function()
+                self.tabHighlight.Position = UDim2.new(0, self.currentTab.button.Position.X.Offset, 0, 50)
+                self.tabHighlight.Size = UDim2.new(0, self.currentTab.button.AbsoluteSize.X, 0, -1)
+            end)
+        end
     end
+end
+
+-- Parent a ScreenGui wherever the executor allows it. Must run before any
+-- tween is played: TweenService refuses instances outside the DataModel
+-- ("Can only tween objects in the workspace"), which killed UI init on
+-- executors that do not expose the legacy `syn` global.
+local function attachGui(gui)
+    local gethuiFn
+    if type(gethui) == "function" then
+        gethuiFn = gethui
+    elseif type(getgenv().gethui) == "function" then
+        gethuiFn = getgenv().gethui
+    end
+    if gethuiFn then
+        local ok = pcall(function() gui.Parent = gethuiFn() end)
+        if ok and gui.Parent then return true end
+    end
+
+    local ok = pcall(function() gui.Parent = game:GetService("CoreGui") end)
+    if ok and gui.Parent then return true end
+
+    local player = game:GetService("Players").LocalPlayer
+    local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
+    if not playerGui and player then
+        pcall(function() playerGui = player:WaitForChild("PlayerGui", 5) end)
+    end
+    if playerGui then
+        local okGui = pcall(function() gui.Parent = playerGui end)
+        if okGui and gui.Parent then return true end
+    end
+
+    return gui.Parent ~= nil
 end
 
 function library:Init()
     if self.hasInit then return end
     self.hasInit = true
 
-    self.base = library:Create("ScreenGui", {IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Global})
-    if runService:IsStudio() then
-        self.base.Parent = script.Parent.Parent
-    elseif syn then
-        pcall(function() self.base.RobloxLocked = true end)
-        self.base.Parent = game:GetService"CoreGui"
+    self.base = library:Create("ScreenGui", {
+        IgnoreGuiInset = true,
+        ResetOnSpawn = false,
+        ZIndexBehavior = Enum.ZIndexBehavior.Global,
+    })
+    pcall(function() self.base.RobloxLocked = true end)
+    if runService:IsStudio() and script then
+        pcall(function() self.base.Parent = script.Parent.Parent end)
+    end
+    if not self.base.Parent then
+        attachGui(self.base)
     end
 
     self.main = self:Create("ImageButton", {
@@ -2591,8 +2636,10 @@ function library:Init()
         self.main.Size = UDim2.new(0, 16 + ((#tab.columns < 2 and 2 or #tab.columns) * 239), 0, 600)
         self.currentTab = tab
         tab.button.TextColor3 = library.flags["Menu Accent Color"]
-        self.tabHighlight:TweenPosition(UDim2.new(0, tab.button.Position.X.Offset, 0, 50), "Out", "Quad", 0.2, true)
-        self.tabHighlight:TweenSize(UDim2.new(0, tab.button.AbsoluteSize.X, 0, -1), "Out", "Quad", 0.1, true)
+        pcall(function()
+            self.tabHighlight:TweenPosition(UDim2.new(0, tab.button.Position.X.Offset, 0, 50), "Out", "Quad", 0.2, true)
+            self.tabHighlight:TweenSize(UDim2.new(0, tab.button.AbsoluteSize.X, 0, -1), "Out", "Quad", 0.1, true)
+        end)
         for _, column in next, tab.columns do
             column.main.Visible = true
         end
