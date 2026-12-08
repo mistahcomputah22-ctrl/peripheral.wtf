@@ -2473,70 +2473,6 @@ function library:Close()
     end
 end
 
--- Parent a ScreenGui wherever the executor allows it. Must run before any
--- tween is played: TweenService refuses instances outside the DataModel
--- ("Can only tween objects in the workspace"), which killed UI init on
--- executors that do not expose the legacy `syn` global.
-local function attachGui(gui)
-    -- Executor GUI protectors (Synapse X, Script-Ware, etc.). All optional.
-    pcall(function()
-        local s = getgenv().syn
-        if type(s) == "table" and type(s.protect_gui) == "function" then
-            s.protect_gui(gui)
-        end
-    end)
-    pcall(function()
-        if type(syn) == "table" and type(syn.protect_gui) == "function" then
-            syn.protect_gui(gui)
-        end
-    end)
-    pcall(function() if type(protectgui) == "function" then protectgui(gui) end end)
-    pcall(function() if type(protect_gui) == "function" then protect_gui(gui) end end)
-
-    -- Hidden-UI getters used by different executors.
-    local hiddenGetters = {
-        getgenv().gethui,
-        rawget(getgenv(), "gethui"),
-        rawget(getgenv(), "get_hidden_gui"),
-        gethui,
-        get_hidden_gui,
-    }
-    for _, getter in next, hiddenGetters do
-        if type(getter) == "function" then
-            local ok, container = pcall(getter)
-            if ok and container then
-                local okParent = pcall(function() gui.Parent = container end)
-                if okParent and gui.Parent then return true end
-            end
-        end
-    end
-
-    -- Elevatex/Synapse-style direct CoreGui access.
-    local okCore = pcall(function() gui.Parent = game:GetService("CoreGui") end)
-    if okCore and gui.Parent then return true end
-
-    -- Universal fallback: PlayerGui is writable by every executor.
-    local players = game:GetService("Players")
-    local player = players and players.LocalPlayer
-    if not player and players then
-        local deadline = tick() + 5
-        while not player and tick() < deadline do
-            wait(0.1)
-            player = players.LocalPlayer
-        end
-    end
-    local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
-    if not playerGui and player then
-        pcall(function() playerGui = player:WaitForChild("PlayerGui", 5) end)
-    end
-    if playerGui then
-        local okGui = pcall(function() gui.Parent = playerGui end)
-        if okGui and gui.Parent then return true end
-    end
-
-    return gui.Parent ~= nil
-end
-
 function library:Init()
     if self.hasInit then return end
     self.hasInit = true
@@ -2546,13 +2482,10 @@ function library:Init()
         ResetOnSpawn = false,
         ZIndexBehavior = Enum.ZIndexBehavior.Global,
     })
-    pcall(function() self.base.RobloxLocked = true end)
-    if runService:IsStudio() and script then
-        pcall(function() self.base.Parent = script.Parent.Parent end)
-    end
-    if not self.base.Parent then
-        attachGui(self.base)
-    end
+    -- PlayerGui exists in every executor and is always writable. No
+    -- gethui/CoreGui/syn detection needed: the GUI must be parented before
+    -- the first tween or TweenService throws.
+    self.base.Parent = game:GetService("Players").LocalPlayer.PlayerGui
 
     self.main = self:Create("ImageButton", {
         AutoButtonColor = false,
