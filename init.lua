@@ -232,6 +232,7 @@ local function Cleanup()
     if State.Connections.inputEndedConn     then State.Connections.inputEndedConn:Disconnect() end
     if State.Connections.cameraConn         then State.Connections.cameraConn:Disconnect() end
     if State.Connections.lightingConn       then State.Connections.lightingConn:Disconnect() end
+    if State.Connections.lightingConn2      then State.Connections.lightingConn2:Disconnect() end
     if State.Connections.playerAddedConn    then State.Connections.playerAddedConn:Disconnect() end
     if State.Connections.playerRemovingConn then State.Connections.playerRemovingConn:Disconnect() end
     if State.fireModeEquipConn              then State.fireModeEquipConn:Disconnect() end

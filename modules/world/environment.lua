@@ -300,13 +300,18 @@ return function(Ctx)
         end
     end
 
-    State.Connections.lightingConn = RunService.Heartbeat:Connect(function()
+    local function tickLighting()
         local l = globals.Lighting
         if not l then return end
         if globals.SkyboxEnabled or l.FullBright or l.NoFog or l.Ambient or l.CustomTime then
             enforceActiveLighting()
         end
-    end)
+    end
+
+    -- Re-assert on both scheduler phases: whichever one AR2's controller
+    -- writes in, one of ours runs after it and before the frame renders.
+    State.Connections.lightingConn  = RunService.RenderStepped:Connect(tickLighting)
+    State.Connections.lightingConn2 = RunService.Heartbeat:Connect(tickLighting)
 
     local function getLightingModeValues()
         local values  = { "Main Menu" }
