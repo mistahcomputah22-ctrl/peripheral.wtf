@@ -202,40 +202,28 @@ return function(Ctx)
             Parent = frame,
         })
 
-        Library:Create("TextLabel", {
-            Position = UDim2.new(0, 10, 0, 0),
-            Size = UDim2.new(0, 122, 1, 0),
+        local label = Library:Create("TextLabel", {
+            Position = UDim2.new(0, 12, 0, 0),
+            Size = UDim2.new(1, -20, 1, 0),
             BackgroundTransparency = 1,
             Text = "peripheral.wtf",
             Font = Enum.Font.Code,
-            TextSize = 15,
+            TextSize = 14,
             TextColor3 = Color3.fromRGB(235, 235, 235),
             TextXAlignment = Enum.TextXAlignment.Left,
-            Parent = frame,
-        })
-
-        local info = Library:Create("TextLabel", {
-            Position = UDim2.new(0, 132, 0, 0),
-            Size = UDim2.new(1, -142, 1, 0),
-            BackgroundTransparency = 1,
-            Text = LocalPlayer.Name,
-            Font = Enum.Font.Code,
-            TextSize = 13,
-            TextColor3 = Color3.fromRGB(175, 175, 175),
-            TextXAlignment = Enum.TextXAlignment.Right,
             TextTruncate = Enum.TextTruncate.AtEnd,
             Parent = frame,
         })
-        State.WatermarkInfo = info
+        State.WatermarkInfo = label
 
         table.insert(Library.theme, accentBar)
         table.insert(Library.theme, topLine)
 
         local function refresh()
             local ping = math.floor(LocalPlayer:GetNetworkPing() * 1000 + 0.5)
-            info.Text = string.format(
-                "%s  |  %d FPS  |  %d ms",
-                LocalPlayer.Name, math.floor(State.FPS or 0), ping
+            label.Text = string.format(
+                "peripheral.wtf | %dms | %d fps",
+                ping, math.floor(State.FPS or 0)
             )
         end
         State.UpdateWatermark = refresh
