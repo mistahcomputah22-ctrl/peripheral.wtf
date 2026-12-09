@@ -14,6 +14,13 @@ return function(Ctx)
         FPS                 = 60,
         lastWatermarkString = "",
 
+        watermarkEnabled = true,
+        autosaveEnabled  = true,
+        autosaveStarted  = false,
+        WatermarkGui     = nil,
+        WatermarkInfo    = nil,
+        UpdateWatermark  = nil,
+
         Connections = {
             renderConn         = nil,
             inputBeganConn     = nil,

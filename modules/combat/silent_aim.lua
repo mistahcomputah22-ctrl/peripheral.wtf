@@ -353,20 +353,49 @@ return function(Ctx)
             -- others return the value only. Normalise both shapes.
             local function readUpvalue(fn, index)
                 local ok, a, b = pcall(debug.getupvalue, fn, index)
-                if not ok then return nil end
-                if b ~= nil then return b end
-                return a
+                if not ok then return nil, nil end
+                -- Roblox/typical executors: (name, value). Some return value
+                -- only; a few return (value, name). Detect the shape by type.
+                if type(a) == "string" and b ~= nil then return b, a end
+                if type(b) == "string" and a ~= nil then return a, b end
+                if type(a) == "string" then return nil, a end
+                return a, nil
             end
 
-            local spreadFn = readUpvalue(State.originalFireFunction, 3)
+            -- AR2's Fire has had its upvalues reordered between updates, so
+            -- fixed indices are not safe. Find the helpers by the debug names
+            -- the game itself uses (getSpreadVector / getFireImpulse).
+            local function findUpvalue(fn, patterns)
+                local sawName = false
+                for i = 1, 160 do
+                    local value, name = readUpvalue(fn, i)
+                    if value == nil and name == nil then break end
+                    if type(name) == "string" then
+                        sawName = true
+                        local lower = name:lower()
+                        for _, pattern in ipairs(patterns) do
+                            if type(value) == "function" and lower:find(pattern, 1, true) then
+                                return i, value, name
+                            end
+                        end
+                    end
+                end
+                return nil, nil, nil, sawName
+            end
+
+            local spreadIdx, spreadFn, spreadName =
+                findUpvalue(State.originalFireFunction, { "spreadvector", "spread_vector" })
             if type(spreadFn) == "function" then
-                State.spreadUpvalIndex    = 3
+                State.spreadUpvalIndex    = spreadIdx
+                State.spreadUpvalName     = spreadName
                 State.originalSpreadUpval = spreadFn
             end
 
-            local recoilFn = readUpvalue(State.originalFireFunction, 6)
+            local recoilIdx, recoilFn, recoilName =
+                findUpvalue(State.originalFireFunction, { "fireimpulse", "recoil" })
             if type(recoilFn) == "function" then
-                State.recoilUpvalIndex    = 6
+                State.recoilUpvalIndex    = recoilIdx
+                State.recoilUpvalName     = recoilName
                 State.originalRecoilUpval = recoilFn
             end
         end

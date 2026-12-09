@@ -108,14 +108,9 @@ local UserInputService = Services.UserInputService
 local LocalPlayer      = Services.LocalPlayer
 local V2               = Ctx.Math.V2
 local V3               = Ctx.Math.V3
-local mfloor           = Ctx.Math.mfloor
 local State            = Ctx.State
 local globals          = Ctx.globals
 local WorldToScreen    = Ctx.Utils.WorldToScreen
-
-local _cachedPing     = 0
-local _lastPingUpdate = 0
-local _wmText         = nil
 
 local function MainLoop()
     State.Connections.inputBeganConn = UserInputService.InputBegan:Connect(function(input, gpe)
@@ -195,31 +190,19 @@ local function MainLoop()
             State.FrameCounter = 0
         end
 
-        local now2 = tick()
-        if now2 - _lastPingUpdate >= 1 then
-            _cachedPing     = mfloor(LocalPlayer:GetNetworkPing() * 1000)
-            _lastPingUpdate = now2
-        end
-        local watermark = string.format("peripheral.wtf | %d fps | %d ms", State.FPS, _cachedPing)
-        if watermark ~= State.lastWatermarkString then
-            State.lastWatermarkString = watermark
-            if not _wmText then
-                _wmText = Drawing.new("Text")
-                _wmText.Size     = 14
-                _wmText.Font     = 2
-                _wmText.Outline  = true
-                _wmText.Color    = Color3.new(1, 1, 1)
-                _wmText.Visible  = true
-                _wmText.Position = Vector2.new(10, 13)
-            end
-            _wmText.Text = watermark
-        end
     end)
 end
 
 local function Cleanup()
+    if Ctx.UI.SaveAutosave then pcall(Ctx.UI.SaveAutosave) end
+
     State.Prediction:setEnabled(false)
     table.clear(State.Prediction.Players)
+
+    if State.WatermarkGui then
+        pcall(function() State.WatermarkGui:Destroy() end)
+        State.WatermarkGui = nil
+    end
 
     for player in next, State.ESPObjects do Ctx.ESP.RemoveESP(player) end
     for corpse  in pairs(State.CorpseESP) do Ctx.ESP.RemoveCorpseESP(corpse) end

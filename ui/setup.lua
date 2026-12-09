@@ -4,6 +4,7 @@
 return function(Ctx)
     local Services          = Ctx.Services
     local UserInputService  = Services.UserInputService
+    local RunService        = Services.RunService
     local LocalPlayer       = Services.LocalPlayer
     local State             = Ctx.State
     local globals           = Ctx.globals
@@ -13,6 +14,8 @@ return function(Ctx)
     local ESPMod            = Ctx.ESP
     local Combat            = Ctx.Combat
     local Misc              = Ctx.Misc
+
+    local AUTOSAVE_NAME = "autosave"
 
     local MATERIALS = {
         "Plastic", "SmoothPlastic", "Neon", "Metal", "DiamondPlate",
@@ -35,6 +38,111 @@ return function(Ctx)
         return ok2 and code or Enum.UserInputType.MouseButton2
     end
 
+    -- Lightweight autosave: compare a compact signature of the live flags
+    -- and only rewrite the (small) config file when something changed.
+    local function flagSignature()
+        local parts = {}
+        for flag, value in next, Library.flags or {} do
+            local kind = typeof(value)
+            if kind == "boolean" then
+                parts[#parts + 1] = flag .. ":" .. (value and "1" or "0")
+            elseif kind == "number" then
+                parts[#parts + 1] = flag .. ":" .. tostring(value)
+            elseif kind == "string" then
+                parts[#parts + 1] = flag .. ":" .. value
+            elseif kind == "Color3" then
+                parts[#parts + 1] = string.format(
+                    "%s:%d,%d,%d", flag,
+                    math.floor(value.R * 255 + 0.5),
+                    math.floor(value.G * 255 + 0.5),
+                    math.floor(value.B * 255 + 0.5)
+                )
+            end
+        end
+        -- Bind keys live on the option, not in Library.flags, so add them
+        -- explicitly or a rebind alone would never trigger a save.
+        for flag, option in next, Library.options or {} do
+            if option.type == "bind" then
+                parts[#parts + 1] = "bind:" .. flag .. ":" .. tostring(option.key)
+            end
+        end
+        table.sort(parts)
+        return table.concat(parts, "|")
+    end
+
+    local function saveAutosave()
+        if State.autosaveLoading then return end
+        if type(writefile) ~= "function" then return end
+        if type(isfolder) == "function" and type(makefolder) == "function"
+            and not isfolder(Library.foldername) then
+            pcall(makefolder, Library.foldername)
+        end
+        pcall(function() Library:SaveConfig(AUTOSAVE_NAME) end)
+    end
+    Ctx.UI.SaveAutosave = saveAutosave
+
+    local syncBindings
+
+    local function configExists(name)
+        local ok, configs = pcall(function() return Library:GetConfigs() end)
+        if not ok or type(configs) ~= "table" then return false end
+        for _, value in ipairs(configs) do
+            if value == name then return true end
+        end
+        return false
+    end
+
+    local function loadAutosave()
+        if not configExists(AUTOSAVE_NAME) then return end
+        State.autosaveLoading = true
+        pcall(function() Library:LoadConfig(AUTOSAVE_NAME) end)
+        syncBindings()
+        task.delay(1, function()
+            State.autosaveLoading = false
+            syncBindings()
+        end)
+    end
+
+    local function startAutosave()
+        if State.autosaveStarted then return end
+        if type(writefile) ~= "function" then return end
+        State.autosaveStarted = true
+
+        task.spawn(function()
+            task.wait(2)
+            local last = flagSignature()
+            while getgenv().library == Library and getgenv().CheatLoaded do
+                task.wait(2)
+                local current = flagSignature()
+                if current == last then
+                    -- nothing changed since the last save
+                elseif State.autosaveEnabled then
+                    last = current
+                    saveAutosave()
+                else
+                    last = current
+                end
+            end
+        end)
+    end
+
+    local function flipOption(flag)
+        local option = Library.options[flag]
+        if option and option.SetState then
+            option:SetState(not option.state)
+        end
+    end
+
+    -- Config loading updates the bind display but does not fire its callback,
+    -- so push the stored key into the live aimbot setting after a load.
+    syncBindings = function()
+        local aim = Library.options.AimKeyPicker
+        if aim and aim.key and aim.key ~= "none" then
+            globals.Aimbot.Key = keyStringToEnum(aim.key)
+        end
+    end
+    Ctx.UI.SyncBindings = syncBindings
+
     local function applyAccent(v)
         Library.flags["Menu Accent Color"] = v
         for _, inst in next, Library.theme or {} do
@@ -48,6 +156,201 @@ return function(Ctx)
                 end
             end)
         end
+    end
+
+    local function buildWatermark()
+        if State.WatermarkGui then return end
+
+        local accent = Library.flags["Menu Accent Color"] or Color3.fromRGB(170, 85, 255)
+
+        local gui = Library:Create("ScreenGui", {
+            Name = "peripheral_watermark",
+            IgnoreGuiInset = true,
+            ResetOnSpawn = false,
+            DisplayOrder = 50,
+            Enabled = State.watermarkEnabled ~= false,
+            Parent = LocalPlayer:WaitForChild("PlayerGui"),
+        })
+        State.WatermarkGui = gui
+
+        local frame = Library:Create("Frame", {
+            Name = "Watermark",
+            Position = UDim2.new(0, 12, 0, 12),
+            Size = UDim2.new(0, 322, 0, 28),
+            BackgroundColor3 = Color3.fromRGB(20, 20, 20),
+            BackgroundTransparency = 0.08,
+            BorderSizePixel = 0,
+            Active = true,
+            Parent = gui,
+        })
+        State.WatermarkFrame = frame
+
+        -- Thin accent bar on the left, matching the menu's accent line.
+        local accentBar = Library:Create("Frame", {
+            Size = UDim2.new(0, 2, 1, 0),
+            BackgroundColor3 = accent,
+            BorderSizePixel = 0,
+            Parent = frame,
+        })
+
+        local topLine = Library:Create("Frame", {
+            Position = UDim2.new(0, 2, 0, 0),
+            Size = UDim2.new(1, -2, 0, 1),
+            BackgroundColor3 = accent,
+            BackgroundTransparency = 0.35,
+            BorderSizePixel = 0,
+            Parent = frame,
+        })
+
+        Library:Create("TextLabel", {
+            Position = UDim2.new(0, 10, 0, 0),
+            Size = UDim2.new(0, 122, 1, 0),
+            BackgroundTransparency = 1,
+            Text = "peripheral.wtf",
+            Font = Enum.Font.Code,
+            TextSize = 15,
+            TextColor3 = Color3.fromRGB(235, 235, 235),
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = frame,
+        })
+
+        local info = Library:Create("TextLabel", {
+            Position = UDim2.new(0, 132, 0, 0),
+            Size = UDim2.new(1, -142, 1, 0),
+            BackgroundTransparency = 1,
+            Text = LocalPlayer.Name,
+            Font = Enum.Font.Code,
+            TextSize = 13,
+            TextColor3 = Color3.fromRGB(175, 175, 175),
+            TextXAlignment = Enum.TextXAlignment.Right,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            Parent = frame,
+        })
+        State.WatermarkInfo = info
+
+        table.insert(Library.theme, accentBar)
+        table.insert(Library.theme, topLine)
+
+        local function refresh()
+            local ping = math.floor(LocalPlayer:GetNetworkPing() * 1000 + 0.5)
+            info.Text = string.format(
+                "%s  |  %d FPS  |  %d ms",
+                LocalPlayer.Name, math.floor(State.FPS or 0), ping
+            )
+        end
+        State.UpdateWatermark = refresh
+        refresh()
+
+        local dragging, dragStart, startAbs, moved = false, nil, nil, 0
+
+        frame.InputBegan:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+            dragging = true
+            moved = 0
+            dragStart = input.Position
+            startAbs = frame.AbsolutePosition
+
+            local conn
+            conn = input.Changed:Connect(function()
+                if input.UserInputState ~= Enum.UserInputState.End then return end
+                dragging = false
+                conn:Disconnect()
+                if moved < 5 then
+                    Library:Close()
+                end
+            end)
+        end)
+
+        Library:AddConnection(UserInputService.InputChanged, function(input)
+            if not dragging or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+            local delta = input.Position - dragStart
+            moved = math.max(moved, delta.Magnitude)
+
+            local size = frame.AbsoluteSize
+            local camera = Services.Camera
+            local viewport = (camera and camera.ViewportSize) or Vector2.new(1280, 720)
+            local x = math.clamp(startAbs.X + delta.X, 0, math.max(0, viewport.X - size.X))
+            local y = math.clamp(startAbs.Y + delta.Y, 0, math.max(0, viewport.Y - size.Y))
+            frame.Position = UDim2.fromOffset(math.floor(x), math.floor(y))
+        end)
+
+        local lastUpdate = 0
+        Library:AddConnection(RunService.Heartbeat, function()
+            local now = tick()
+            if now - lastUpdate < 0.5 then return end
+            lastUpdate = now
+            if State.watermarkEnabled ~= false
+                and State.WatermarkGui and State.WatermarkGui.Parent then
+                refresh()
+            end
+        end)
+    end
+
+    Ctx.UI.SetWatermarkEnabled = function(enabled)
+        State.watermarkEnabled = enabled and true or false
+        if State.WatermarkGui and State.WatermarkGui.Parent then
+            State.WatermarkGui.Enabled = State.watermarkEnabled
+        end
+    end
+
+    Ctx.UI.UpdateWatermark = function()
+        if State.UpdateWatermark then State.UpdateWatermark() end
+    end
+
+    local function buildKeybindsTab(tab)
+        local col1, col2 = tab:AddColumn(), tab:AddColumn()
+
+        local MenuSec = col1:AddSection("Menu")
+        MenuSec:AddBind({
+            flag = "MenuToggleKey", text = "Toggle Menu",
+            key = Enum.KeyCode.RightShift,
+            callback = function()
+                Library:Close()
+            end,
+        })
+        MenuSec:AddBind({
+            flag = "WatermarkToggleKey", text = "Toggle Watermark",
+            callback = function()
+                flipOption("WatermarkEnabled")
+            end,
+        })
+        MenuSec:AddLabel("Click the watermark to toggle the menu too")
+
+        local CombatSec = col1:AddSection("Combat")
+        local aimBind
+        aimBind = CombatSec:AddBind({
+            flag = "AimKeyPicker", text = "Aim Key",
+            key = Enum.UserInputType.MouseButton2, mode = "hold",
+            callback = function()
+                if aimBind and aimBind.key then
+                    globals.Aimbot.Key = keyStringToEnum(aimBind.key)
+                end
+            end,
+        })
+        CombatSec:AddBind({
+            flag = "TriggerToggleKey", text = "Triggerbot Toggle",
+            callback = function() flipOption("TriggerEnabled") end,
+        })
+        CombatSec:AddBind({
+            flag = "SilentAimToggleKey", text = "Silent Aim Toggle",
+            callback = function() flipOption("SilentAimEnabled") end,
+        })
+
+        local VisualSec = col2:AddSection("Visuals")
+        VisualSec:AddBind({
+            flag = "ESPToggleKey", text = "ESP Toggle",
+            callback = function() flipOption("ESPEnabled") end,
+        })
+        VisualSec:AddBind({
+            flag = "ChamsToggleKey", text = "Chams Toggle",
+            callback = function() flipOption("ChamsEnabled") end,
+        })
+        VisualSec:AddBind({
+            flag = "CrosshairToggleKey", text = "Crosshair Toggle",
+            callback = function() flipOption("CrosshairEnabled") end,
+        })
+
+        col2:AddSection("Notes"):AddLabel("Click a [key] box, then press any key")
     end
 
     local function addToggle(section, flag, text, state, callback)
@@ -163,17 +466,6 @@ return function(Ctx)
         addToggle(Aim, "AimTeamCheck",    "Team Check",          globals.Aimbot.TeamCheck,    function(v) globals.Aimbot.TeamCheck    = v end)
         addToggle(Aim, "AimVisibleOnly",  "Visible Only",        globals.Aimbot.VisibleOnly,  function(v) globals.Aimbot.VisibleOnly  = v end)
         addToggle(Aim, "AimPrediction",   "Movement Prediction", globals.Aimbot.Prediction,   function(v) globals.Aimbot.Prediction   = v end)
-
-        local aimBind
-        aimBind = Aim:AddBind({
-            flag = "AimKeyPicker", text = "Aim Key",
-            key = Enum.UserInputType.MouseButton2, mode = "hold",
-            callback = function()
-                if aimBind and aimBind.key then
-                    globals.Aimbot.Key = keyStringToEnum(aimBind.key)
-                end
-            end,
-        })
 
         local AimV = col2:AddSection("Aimbot Visuals")
         addToggle(AimV, "ShowFOV",       "Show FOV Circle", globals.Aimbot.ShowFOV,       function(v) globals.Aimbot.ShowFOV       = v end)
@@ -414,15 +706,34 @@ return function(Ctx)
                 end
                 if name and name ~= "" then
                     pcall(function() Library:LoadConfig(name) end)
+                    syncBindings()
                 end
             end,
         })
 
+        local Quick = col1:AddSection("Autosave")
+        addToggle(Quick, "AutoSaveEnabled", "Auto Save", State.autosaveEnabled ~= false, function(v)
+            State.autosaveEnabled = v
+            saveAutosave()
+        end)
+        Quick:AddButton({
+            flag = "AutoSaveNow", text = "Quick Save",
+            callback = function() saveAutosave() end,
+        })
+        Quick:AddButton({
+            flag = "AutoLoadNow", text = "Quick Load",
+            callback = function() loadAutosave() end,
+        })
+
         local MenuSec = col2:AddSection("Menu")
+        addToggle(MenuSec, "WatermarkEnabled", "Watermark", State.watermarkEnabled ~= false, function(v)
+            Ctx.UI.SetWatermarkEnabled(v)
+        end)
         addColor(MenuSec, "Menu Accent Color", "Menu Accent Color",
             Library.flags["Menu Accent Color"] or Color3.fromRGB(170, 85, 255),
             function(v) applyAccent(v) end)
-        MenuSec:AddLabel("RightShift toggles the menu")
+        MenuSec:AddLabel("Menu key is configurable in Keybinds")
+        MenuSec:AddLabel("Click the watermark to toggle the menu")
     end
 
     local function SetupUI()
@@ -437,6 +748,7 @@ return function(Ctx)
         buildWorldTab(Library:AddTab("World"))
         buildVisualsTab(Library:AddTab("Visuals"))
         buildMiscTab(Library:AddTab("Misc"))
+        buildKeybindsTab(Library:AddTab("Keybinds"))
         buildSettingsTab(Library:AddTab("Settings"))
 
         local ok, err = pcall(function() Library:Init() end)
@@ -451,12 +763,9 @@ return function(Ctx)
             Library.base.Parent = LocalPlayer.PlayerGui
         end
 
-        Library:AddConnection(UserInputService.InputBegan, function(input)
-            if input.KeyCode == Enum.KeyCode.RightShift
-                and not UserInputService:GetFocusedTextBox() then
-                Library:Close()
-            end
-        end)
+        buildWatermark()
+        loadAutosave()
+        startAutosave()
     end
 
     Ctx.UI.SetupUI = SetupUI

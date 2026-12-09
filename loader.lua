@@ -5,6 +5,10 @@
 local BASE_URL = "https://raw.githubusercontent.com/mistahcomputah22-ctrl/peripheral.wtf/main/"
 local DIR = "peripheral.wtf/"
 
+-- raw.githubusercontent.com caches main for a few minutes. A per-session
+-- query string makes sure a freshly pushed fix is actually downloaded.
+local CACHE_BUST = "?v=" .. tostring(math.floor(os.time())) .. "-" .. tostring(math.random(1000, 9999))
+
 local FILES = {
     "init.lua",
     "core/services.lua",
@@ -52,7 +56,7 @@ for _, path in ipairs(FILES) do
     end
 
     local ok, src = pcall(function()
-        return game:HttpGet(BASE_URL .. path)
+        return game:HttpGet(BASE_URL .. path .. CACHE_BUST)
     end)
     if ok and type(src) == "string" and #src > 12 and src:sub(1, 9) ~= "404: Not" then
         writefile(DIR .. path, src)

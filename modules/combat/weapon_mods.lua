@@ -150,17 +150,32 @@ return function(Ctx)
     local function buildNoRecoilWrapper()
         local original = State.originalRecoilUpval
         if type(original) ~= "function" then return nil end
+
+        -- getFireImpulse may return loose numbers/vectors or a table of them
+        -- (depending on the AR2 build), so scale both shapes.
+        local function scaleValue(value, keep, depth)
+            depth = depth or 0
+            local kind = typeof(value)
+            if type(value) == "number" then
+                return value * keep
+            elseif kind == "Vector2" or kind == "Vector3" then
+                return value * keep
+            elseif type(value) == "table" and depth < 4 then
+                local copy = {}
+                for key, item in pairs(value) do
+                    copy[key] = scaleValue(item, keep, depth + 1)
+                end
+                return copy
+            end
+            return value
+        end
+
         return function(...)
             local r = table.pack(original(...))
             local keep = 1 - (State.noRecoilStrength or 0)
             if keep < 0 then keep = 0 end
             for i = 1, r.n do
-                local v = r[i]
-                if type(v) == "number" then
-                    r[i] = v * keep
-                elseif typeof(v) == "Vector2" or typeof(v) == "Vector3" then
-                    r[i] = v * keep
-                end
+                r[i] = scaleValue(r[i], keep)
             end
             return table.unpack(r, 1, r.n)
         end
@@ -179,7 +194,8 @@ return function(Ctx)
         percent = math.clamp(percent, 0, 100)
         State.noRecoilStrength = percent / 100
 
-        local index = State.recoilUpvalIndex or 6
+        local index = State.recoilUpvalIndex
+        if type(index) ~= "number" then return end
         if percent == 0 then
             pcall(debug.setupvalue, State.originalFireFunction, index, original)
         else
@@ -194,41 +210,16 @@ return function(Ctx)
     local function buildNoSpreadWrapper()
         local original = State.originalSpreadUpval
         if type(original) ~= "function" then return nil end
-        return function(...)
-            local args = table.pack(...)
-            local res  = table.pack(original(...))
-
-            -- The spread helper is normally called as (origin, direction),
-            -- but some weapons pass (direction, spread). Prefer the second
-            -- Vector3 argument, then fall back to the first.
-            local inDir
-            local second = args[2]
-            if typeof(second) == "Vector3" and second.Magnitude > 0.0001 then
-                inDir = second.Unit
-            else
-                local first = args[1]
-                if typeof(first) == "Vector3" and first.Magnitude > 0.0001 then
-                    inDir = first.Unit
-                end
+        -- AR2 calls getSpreadVector(random, direction, spreadAngle) and uses
+        -- the returned Vector3 as the bullet's direction. Returning the
+        -- unspread direction is the whole cheat; never call the original
+        -- here, so a missing/nil spread angle can never crash the shot.
+        return function(random, direction, ...)
+            if typeof(direction) == "Vector3" and direction.Magnitude > 0.0001 then
+                return direction.Unit
             end
-
-            -- Only rewrite a unit-length Vector3 return that is already
-            -- pointing near the input direction. This preserves every other
-            -- return value (and never throws), so the weapon keeps working.
-            if inDir then
-                local first = res[1]
-                if typeof(first) == "Vector3" then
-                    local mag = first.Magnitude
-                    if mag > 0.5 and mag < 1.5 then
-                        local outDir = first.Unit
-                        if outDir:Dot(inDir) > 0.5 then
-                            res[1] = inDir
-                        end
-                    end
-                end
-            end
-
-            return table.unpack(res, 1, res.n)
+            -- Unexpected signature: leave the weapon completely untouched.
+            return original(random, direction, ...)
         end
     end
 
@@ -237,7 +228,9 @@ return function(Ctx)
         local original = State.originalSpreadUpval
         if type(original) ~= "function" then return end
 
-        local index = State.spreadUpvalIndex or 3
+        local index = State.spreadUpvalIndex
+        if type(index) ~= "number" then return end
+
         if enabled then
             noSpreadWrapper = noSpreadWrapper or buildNoSpreadWrapper()
             if noSpreadWrapper then
