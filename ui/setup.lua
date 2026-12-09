@@ -176,48 +176,76 @@ return function(Ctx)
         local frame = Library:Create("Frame", {
             Name = "Watermark",
             Position = UDim2.new(0, 12, 0, 12),
-            Size = UDim2.new(0, 322, 0, 28),
+            Size = UDim2.new(0, 334, 0, 28),
             BackgroundColor3 = Color3.fromRGB(20, 20, 20),
-            BackgroundTransparency = 0.08,
             BorderSizePixel = 0,
             Active = true,
             Parent = gui,
         })
         State.WatermarkFrame = frame
 
-        -- Thin accent bar on the left, matching the menu's accent line.
-        local accentBar = Library:Create("Frame", {
-            Size = UDim2.new(0, 2, 1, 0),
-            BackgroundColor3 = accent,
+        -- Mini version of the main window's header: same 30,30,30 strip,
+        -- same texture overlay, same white Code title, and the same thin
+        -- accent line the menu draws under its title.
+        local header = Library:Create("Frame", {
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundColor3 = Color3.fromRGB(30, 30, 30),
             BorderSizePixel = 0,
             Parent = frame,
         })
 
-        local topLine = Library:Create("Frame", {
-            Position = UDim2.new(0, 2, 0, 0),
-            Size = UDim2.new(1, -2, 0, 1),
-            BackgroundColor3 = accent,
-            BackgroundTransparency = 0.35,
-            BorderSizePixel = 0,
-            Parent = frame,
+        Library:Create("ImageLabel", {
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundTransparency = 1,
+            Image = "rbxassetid://2454009026",
+            ImageColor3 = Color3.new(),
+            ImageTransparency = 0.4,
+            Parent = header,
         })
 
         local label = Library:Create("TextLabel", {
-            Position = UDim2.new(0, 12, 0, 0),
-            Size = UDim2.new(1, -20, 1, 0),
+            Position = UDim2.new(0, 8, 0, 0),
+            Size = UDim2.new(1, -16, 1, -1),
             BackgroundTransparency = 1,
             Text = "peripheral.wtf",
             Font = Enum.Font.Code,
             TextSize = 14,
-            TextColor3 = Color3.fromRGB(235, 235, 235),
+            TextColor3 = Color3.new(1, 1, 1),
             TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd,
-            Parent = frame,
+            Parent = header,
         })
         State.WatermarkInfo = label
 
-        table.insert(Library.theme, accentBar)
-        table.insert(Library.theme, topLine)
+        local accentLine = Library:Create("Frame", {
+            Position = UDim2.new(0, 0, 1, -1),
+            Size = UDim2.new(1, 0, 0, 1),
+            BackgroundColor3 = accent,
+            BorderSizePixel = 0,
+            Parent = frame,
+        })
+        table.insert(Library.theme, accentLine)
+
+        -- The same 9-slice border pair the main window uses.
+        Library:Create("ImageLabel", {
+            Size = UDim2.new(1, 0, 1, 0),
+            BackgroundTransparency = 1,
+            Image = "rbxassetid://2592362371",
+            ImageColor3 = Color3.fromRGB(60, 60, 60),
+            ScaleType = Enum.ScaleType.Slice,
+            SliceCenter = Rect.new(2, 2, 62, 62),
+            Parent = frame,
+        })
+        Library:Create("ImageLabel", {
+            Position = UDim2.new(0, 1, 0, 1),
+            Size = UDim2.new(1, -2, 1, -2),
+            BackgroundTransparency = 1,
+            Image = "rbxassetid://2592362371",
+            ImageColor3 = Color3.new(),
+            ScaleType = Enum.ScaleType.Slice,
+            SliceCenter = Rect.new(2, 2, 62, 62),
+            Parent = frame,
+        })
 
         local function refresh()
             local ping = math.floor(LocalPlayer:GetNetworkPing() * 1000 + 0.5)
@@ -229,30 +257,25 @@ return function(Ctx)
         State.UpdateWatermark = refresh
         refresh()
 
-        local dragging, dragStart, startAbs, moved = false, nil, nil, 0
+        local dragging = false
+        local dragStart, startAbs
 
         frame.InputBegan:Connect(function(input)
             if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
-            dragging = true
-            moved = 0
+            dragging  = true
             dragStart = input.Position
-            startAbs = frame.AbsolutePosition
+            startAbs  = frame.AbsolutePosition
+        end)
 
-            local conn
-            conn = input.Changed:Connect(function()
-                if input.UserInputState ~= Enum.UserInputState.End then return end
+        Library:AddConnection(UserInputService.InputEnded, function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 then
                 dragging = false
-                conn:Disconnect()
-                if moved < 5 then
-                    Library:Close()
-                end
-            end)
+            end
         end)
 
         Library:AddConnection(UserInputService.InputChanged, function(input)
             if not dragging or input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
             local delta = input.Position - dragStart
-            moved = math.max(moved, delta.Magnitude)
 
             local size = frame.AbsoluteSize
             local camera = Services.Camera
@@ -290,8 +313,8 @@ return function(Ctx)
 
         local MenuSec = col1:AddSection("Menu")
         MenuSec:AddBind({
-            flag = "MenuToggleKey", text = "Toggle Menu",
-            key = Enum.KeyCode.RightShift,
+            flag = "MenuKeybind", text = "Menu Keybind",
+            key = Enum.KeyCode.End,
             callback = function()
                 Library:Close()
             end,
@@ -302,7 +325,6 @@ return function(Ctx)
                 flipOption("WatermarkEnabled")
             end,
         })
-        MenuSec:AddLabel("Click the watermark to toggle the menu too")
 
         local CombatSec = col1:AddSection("Combat")
         local aimBind
@@ -720,8 +742,7 @@ return function(Ctx)
         addColor(MenuSec, "Menu Accent Color", "Menu Accent Color",
             Library.flags["Menu Accent Color"] or Color3.fromRGB(170, 85, 255),
             function(v) applyAccent(v) end)
-        MenuSec:AddLabel("Menu key is configurable in Keybinds")
-        MenuSec:AddLabel("Click the watermark to toggle the menu")
+        MenuSec:AddLabel("Menu keybind is configurable in Keybinds")
     end
 
     local function SetupUI()
