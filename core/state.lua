@@ -33,11 +33,12 @@ return function(Ctx)
             charAppearedConn   = nil,
             charGunConn        = nil,
             charClassConn      = nil,
+            weaponCharConn     = nil,
         },
 
         RayParams           = RaycastParams.new(),
         IgnoreList          = {},
-        VisibilityCache     = {},
+        VisibilityCache     = setmetatable({}, { __mode = "k" }),
         VisPosThreshold     = 1.0,
         VisCacheTTL         = 0.20,
         MaxRaycastsPerFrame = 5,
@@ -136,7 +137,7 @@ return function(Ctx)
         hiddenFoliage = {},
 
         wallbangTagConn = nil,
-        wallbangTagged  = {},
+        wallbangTagged  = setmetatable({}, { __mode = "k" }),
 
         FOVCircle       = Drawing.new("Circle"),
         SnapLine        = Drawing.new("Line"),

@@ -86,19 +86,20 @@ return function(Ctx)
             return false
         end
 
-        local rayPart = cloneref(targetPart)
+        local pos = targetPart.Position
 
         if globals.Wallbang.Enabled then
-            local canHit, _, remainingDepth, _ = resolveThroughWall(camPos, targetPart.Position, character)
+            local canHit, _, remainingDepth, _ = resolveThroughWall(camPos, pos, character)
             return canHit and remainingDepth > 0
         end
 
         local cached = State.VisibilityCache[targetPart]
         if cached and type(cached.result) == "boolean" then
-            local camMoved  = (camPos - cached.camPos).Magnitude
-            local partMoved = (targetPart.Position - cached.partPos).Magnitude
-            if camMoved  < State.VisPosThreshold
-            and partMoved < State.VisPosThreshold
+            local threshSq = State.VisPosThreshold * State.VisPosThreshold
+            local cdx, cdy, cdz = camPos.X - cached.camPos.X, camPos.Y - cached.camPos.Y, camPos.Z - cached.camPos.Z
+            local pdx, pdy, pdz = pos.X - cached.partPos.X, pos.Y - cached.partPos.Y, pos.Z - cached.partPos.Z
+            if (cdx * cdx + cdy * cdy + cdz * cdz) < threshSq
+            and (pdx * pdx + pdy * pdy + pdz * pdz) < threshSq
             and (tick() - cached.time) < State.VisCacheTTL then
                 return cached.result
             end
@@ -120,15 +121,23 @@ return function(Ctx)
         State.IgnoreList[2] = character
         State.RayParams.FilterDescendantsInstances = State.IgnoreList
 
-        local result  = Workspace:Raycast(camPos, rayPart.Position - camPos, State.RayParams)
+        local result  = Workspace:Raycast(camPos, pos - camPos, State.RayParams)
         local visible = result == nil
+        local now     = tick()
 
-        State.VisibilityCache[targetPart] = {
-            result  = visible,
-            camPos  = camPos,
-            partPos = targetPart.Position,
-            time    = tick(),
-        }
+        if cached then
+            cached.result  = visible
+            cached.camPos  = camPos
+            cached.partPos = pos
+            cached.time    = now
+        else
+            State.VisibilityCache[targetPart] = {
+                result  = visible,
+                camPos  = camPos,
+                partPos = pos,
+                time    = now,
+            }
+        end
 
         return visible
     end

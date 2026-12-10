@@ -10,6 +10,7 @@ return function(Ctx)
     local clamp       = Ctx.Math.clamp
     local V3          = Ctx.Math.V3
     local State       = Ctx.State
+    local globals     = Ctx.globals
     local Combat      = Ctx.Combat
 
     function State.Prediction:setEnabled(enabled)
@@ -70,6 +71,12 @@ return function(Ctx)
     end)
 
     local function updateVelocityTracker()
+        -- The tracker only feeds aimbot/silent-aim velocity prediction; skip
+        -- the workspace walk entirely when nobody is using it.
+        local silentPred = (globals.SilentAim.Enabled or globals.Wallbang.Enabled)
+            and (State.perfectSilentAim or globals.PredictionEnabled)
+        if not globals.Aimbot.Prediction and not silentPred then return end
+
         local chars = Workspace:FindFirstChild("Characters")
         if not chars then return end
 

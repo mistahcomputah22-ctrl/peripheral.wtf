@@ -30,6 +30,7 @@ return function(Ctx)
     local originRP = RaycastParams.new()
     originRP.FilterType = Enum.RaycastFilterType.Exclude
     local _originFilter = {}
+    local ORIGIN_RADII  = { 2, 4, 6, 8 }
 
     local function findClearOrigin(origin, targetPos, maxRadius, targetChar)
         local rp = originRP
@@ -44,7 +45,7 @@ return function(Ctx)
         local best, bestD = origin, 0
         for i = 0, 15 do
             local yaw = (i / 16) * math.pi * 2
-            for _, r in ipairs({ 2, 4, 6, 8 }) do
+            for _, r in ipairs(ORIGIN_RADII) do
                 local c   = origin + V3(math.cos(yaw) * r, r * 0.15, math.sin(yaw) * r)
                 local hit = workspace:Raycast(c, targetPos - c, rp)
                 if not hit then return c, true end

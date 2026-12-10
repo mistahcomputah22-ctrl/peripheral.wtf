@@ -9,6 +9,7 @@ return function(Ctx)
     local V2               = Ctx.Math.V2
     local V3               = Ctx.Math.V3
     local mabs             = Ctx.Math.mabs
+    local msqrt            = Ctx.Math.msqrt
     local Constants        = Ctx.Constants
     local State            = Ctx.State
     local globals          = Ctx.globals
@@ -21,11 +22,15 @@ return function(Ctx)
     local _resolveTargetRP = RaycastParams.new()
     _resolveTargetRP.FilterType = Enum.RaycastFilterType.Exclude
 
-    local function ResolveTargetPart(data)
+    local _resolveFilter = { false, false }
+    local ABS_GRAV = mabs(Constants.projectile_grav)
+    local function ResolveTargetPart(data, origin)
         if not data.Character then return data.Head end
-        local origin = Services.Camera.CFrame.Position
-        local rp     = _resolveTargetRP
-        rp.FilterDescendantsInstances = { LocalPlayer.Character, data.Character }
+        origin = origin or Services.Camera.CFrame.Position
+        local rp = _resolveTargetRP
+        _resolveFilter[1] = LocalPlayer.Character
+        _resolveFilter[2] = data.Character
+        rp.FilterDescendantsInstances = _resolveFilter
 
         local best, bestD = nil, -huge
         for _, name in ipairs(State.CharacterTargets) do
@@ -63,36 +68,42 @@ return function(Ctx)
 
     local function FindNewTarget(mousePos, camPos)
         local bestTarget, bestPart, bestMetric, bestScreenPos = nil, nil, huge, nil
+        local aim       = globals.Aimbot
+        local modeFOV   = aim.Mode == "FOV"
+        local fovSq     = aim.FOV * aim.FOV
+        local maxDistSq = globals.ESP.MaxDistance * globals.ESP.MaxDistance
+        local mx, my    = mousePos.X, mousePos.Y
 
         for player, data in pairs(State.ESPObjects) do
             if not IsValidESPTarget(player, data) then continue end
-            local part = ResolveTargetPart(data)
+            local part = ResolveTargetPart(data, camPos)
             if not part then continue end
 
-            local screenPos, onScreen = WorldToScreen(part.Position)
+            local pos = part.Position
+            local screenPos, onScreen = WorldToScreen(pos)
             if not onScreen then continue end
 
-            if not globals.Wallbang.Enabled and globals.Aimbot.VisibleOnly
+            if not globals.Wallbang.Enabled and aim.VisibleOnly
                 and not IsVisible(part, data.Character, camPos, true) then
                 continue
             end
 
-            local screenV2 = V2(screenPos.X, screenPos.Y)
             local metric
-
-            if globals.Aimbot.Mode == "FOV" then
-                metric = (screenV2 - mousePos).Magnitude
-                if metric > globals.Aimbot.FOV then continue end
+            if modeFOV then
+                local dx, dy = screenPos.X - mx, screenPos.Y - my
+                metric = dx * dx + dy * dy
+                if metric > fovSq then continue end
             else
-                metric = (camPos - part.Position):Dot(camPos - part.Position)
-                if metric > globals.ESP.MaxDistance * globals.ESP.MaxDistance then continue end
+                local dx, dy, dz = pos.X - camPos.X, pos.Y - camPos.Y, pos.Z - camPos.Z
+                metric = dx * dx + dy * dy + dz * dz
+                if metric > maxDistSq then continue end
             end
 
             if metric < bestMetric then
                 bestMetric    = metric
                 bestTarget    = player
                 bestPart      = part
-                bestScreenPos = screenV2
+                bestScreenPos = V2(screenPos.X, screenPos.Y)
             end
         end
 
@@ -107,20 +118,24 @@ return function(Ctx)
             if data and data.Character and data.Character.Parent
                 and compareinstances(data.Character, data.Character) then
                 if not State.CurrentTargetPart:IsDescendantOf(data.Character) then
-                    State.CurrentTargetPart = ResolveTargetPart(data)
+                    State.CurrentTargetPart = ResolveTargetPart(data, camPos)
                 end
                 local part = State.CurrentTargetPart
                 if part and data.Humanoid and data.Humanoid.Health > 0
                     and (not globals.Aimbot.TeamCheck or not IsTeammate(State.CurrentTarget)) then
-                    local screenPos, onScreen = WorldToScreen(part.Position)
+                    local pos = part.Position
+                    local screenPos, onScreen = WorldToScreen(pos)
                     if onScreen then
-                        local screenV2  = V2(screenPos.X, screenPos.Y)
-                        local distMouse = (screenV2 - mousePos).Magnitude
-                        local inFOV     = globals.Aimbot.Mode == "FOV" and distMouse <= globals.Aimbot.FOV
-                        local inDist    = globals.Aimbot.Mode ~= "FOV" and (camPos - part.Position).Magnitude <= globals.ESP.MaxDistance
-                        local visible   = globals.Wallbang.Enabled or not globals.Aimbot.VisibleOnly or IsVisible(part, data.Character, camPos)
+                        local aim = globals.Aimbot
+                        local dx, dy = screenPos.X - mousePos.X, screenPos.Y - mousePos.Y
+                        local inFOV = aim.Mode == "FOV" and (dx * dx + dy * dy) <= aim.FOV * aim.FOV
+                        local ddx, ddy, ddz = pos.X - camPos.X, pos.Y - camPos.Y, pos.Z - camPos.Z
+                        local inDist = aim.Mode ~= "FOV"
+                            and (ddx * ddx + ddy * ddy + ddz * ddz) <= globals.ESP.MaxDistance * globals.ESP.MaxDistance
+                        local visible = globals.Wallbang.Enabled or not aim.VisibleOnly
+                            or IsVisible(part, data.Character, camPos)
                         if (inFOV or inDist) and visible then
-                            State.CurrentTargetScreenPos = screenV2
+                            State.CurrentTargetScreenPos = V2(screenPos.X, screenPos.Y)
                             return State.CurrentTarget, part
                         end
                     end
@@ -139,19 +154,31 @@ return function(Ctx)
             local vel = Combat.getSmoothedVelocity(State.CurrentTarget)
             if Combat.isStrafing(State.CurrentTarget) then vel = V3(0, vel.Y, 0) end
 
-            local origin = Services.Camera.CFrame.Position
-            local absG   = mabs(Constants.projectile_grav)
-            local t      = (targetPosition - origin).Magnitude / State.bulletSpeed
+            local origin      = Services.Camera.CFrame.Position
+            local ox, oy, oz  = origin.X, origin.Y, origin.Z
+            local tx, ty, tz  = targetPosition.X, targetPosition.Y, targetPosition.Z
+            local vx, vy, vz  = vel.X, vel.Y, vel.Z
+            local speed       = State.bulletSpeed
+            local halfG       = 0.5 * ABS_GRAV
+
+            local dx, dy, dz = tx - ox, ty - oy, tz - oz
+            local t = msqrt(dx * dx + dy * dy + dz * dz) / speed
             for _ = 1, 12 do
-                local predicted = targetPosition + vel * t
-                predicted       = V3(predicted.X, predicted.Y + 0.5 * absG * t * t, predicted.Z)
-                local newT      = (predicted - origin).Magnitude / State.bulletSpeed
+                -- Scalar math avoids allocating a Vector3 on every iteration.
+                local px = tx + vx * t
+                local py = ty + vy * t + halfG * t * t
+                local pz = tz + vz * t
+                local ddx, ddy, ddz = px - ox, py - oy, pz - oz
+                local newT = msqrt(ddx * ddx + ddy * ddy + ddz * ddz) / speed
                 if mabs(newT - t) < 0.000015 then t = newT; break end
                 t = newT
             end
 
-            local finalPos = targetPosition + vel * t
-            finalPos       = V3(finalPos.X, finalPos.Y + 0.5 * absG * t * t, finalPos.Z)
+            local finalPos = V3(
+                tx + vx * t,
+                ty + vy * t + halfG * t * t,
+                tz + vz * t
+            )
             local screenPos, onScreen = WorldToScreen(finalPos)
             if onScreen then State.CurrentTargetScreenPos = V2(screenPos.X, screenPos.Y) end
         end
@@ -238,6 +265,9 @@ return function(Ctx)
         end
 
         local bestPart, bestDist = nil, huge
+        local fovSq     = tb.FOV * tb.FOV
+        local maxDistSq = tb.MaxDistance * tb.MaxDistance
+        local mx, my    = mousePos.X, mousePos.Y
 
         for player, data in pairs(State.ESPObjects) do
             if player == LocalPlayer then continue end
@@ -250,16 +280,19 @@ return function(Ctx)
                 or data.Character:FindFirstChild("HumanoidRootPart")
             if not part then continue end
 
-            local screenPos, onScreen = WorldToScreen(part.Position)
+            local pos = part.Position
+            local screenPos, onScreen = WorldToScreen(pos)
             if not onScreen then continue end
-            if (V2(screenPos.X, screenPos.Y) - mousePos).Magnitude > tb.FOV then continue end
+            local sdx, sdy = screenPos.X - mx, screenPos.Y - my
+            if sdx * sdx + sdy * sdy > fovSq then continue end
 
-            local dist3D = (part.Position - camPos).Magnitude
-            if tb.DistanceCheck and dist3D > tb.MaxDistance then continue end
+            local ddx, ddy, ddz = pos.X - camPos.X, pos.Y - camPos.Y, pos.Z - camPos.Z
+            local distSq = ddx * ddx + ddy * ddy + ddz * ddz
+            if tb.DistanceCheck and distSq > maxDistSq then continue end
             if tb.VisibleCheck and not IsVisible(part, data.Character, camPos, false) then continue end
 
-            if dist3D < bestDist then
-                bestDist = dist3D
+            if distSq < bestDist then
+                bestDist = distSq
                 bestPart = part
             end
         end

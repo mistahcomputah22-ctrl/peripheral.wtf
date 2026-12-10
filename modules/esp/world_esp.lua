@@ -187,16 +187,27 @@ return function(Ctx)
         end
     end)
 
+    local vehicleHidden = false
+    local corpseHidden  = false
     local function renderWorldESP()
+        if not globals.VehicleESP.Enabled and not globals.Corpse.Enabled
+            and vehicleHidden and corpseHidden then
+            return
+        end
+
         local Camera = Services.Camera
         if not Camera then return end
         local camPos = Camera.CFrame.Position
 
         if not globals.VehicleESP.Enabled then
-            for _, data in next, State.VehicleESPObjects do
-                setVis(data, false)
+            if not vehicleHidden then
+                vehicleHidden = true
+                for _, data in next, State.VehicleESPObjects do
+                    setVis(data, false)
+                end
             end
         else
+            vehicleHidden = false
             local vCfg        = globals.VehicleESP
             local vMaxDist    = vCfg.MaxDistance
             local vMaxDistSq  = vMaxDist * vMaxDist
@@ -256,11 +267,15 @@ return function(Ctx)
         end
 
         if not globals.Corpse.Enabled then
-            for _, data in pairs(State.CorpseESP) do
-                setVis(data, false)
+            if not corpseHidden then
+                corpseHidden = true
+                for _, data in pairs(State.CorpseESP) do
+                    setVis(data, false)
+                end
             end
             return
         end
+        corpseHidden = false
 
         local cCfg = globals.Corpse
         local corpseMaxSq = cCfg.MaxDistance * cCfg.MaxDistance

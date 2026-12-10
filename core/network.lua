@@ -2,10 +2,13 @@
 --!nocheck
 
 return function(Ctx)
-    local State = Ctx.State
-
     local network = require(game:GetService("ReplicatedStorage").Client.Libraries.Network)
-    local oldSend = network.Send
+
+    -- Packet names are static; a hash lookup beats scanning two arrays on
+    -- every single network send.
+    local bannedPackets = {}
+    for _, name in next, Ctx.Constants.CrashBanPackets do bannedPackets[name] = true end
+    for _, name in next, Ctx.Constants.BanPackets      do bannedPackets[name] = true end
 
     local networkMT = getrawmetatable(network)
     if networkMT and rawget(networkMT, "__namecall") then
@@ -14,9 +17,7 @@ return function(Ctx)
         networkMT.__namecall = function(self, ...)
             local method = getnamecallmethod()
             if method == "Send" then
-                local name = select(1, ...)
-                local args = { select(2, ...) }
-                return network.Send(self, name, table.unpack(args))
+                return network.Send(self, ...)
             end
             return oldNamecall(self, ...)
         end
@@ -25,8 +26,7 @@ return function(Ctx)
 
     setreadonly(network, false)
     network.Send = function(self, name, ...)
-        for _, banned in next, State.CrashBanPackets do if name == banned then return end end
-        for _, banned in next, State.BanPackets      do if name == banned then return end end
+        if bannedPackets[name] then return end
 
         if name == "Camera Report" or name == "Camera CFrame Report" then
             local data = { ... }

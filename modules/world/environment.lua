@@ -29,10 +29,13 @@ return function(Ctx)
         return atmo
     end
 
+    local function rawIndex(inst, prop) return inst[prop] end
+    local function rawSet(inst, prop, value) inst[prop] = value end
+
     local function setProp(inst, prop, value)
-        local ok, current = pcall(function() return inst[prop] end)
+        local ok, current = pcall(rawIndex, inst, prop)
         if ok and current ~= value then
-            pcall(function() inst[prop] = value end)
+            pcall(rawSet, inst, prop, value)
         end
     end
 

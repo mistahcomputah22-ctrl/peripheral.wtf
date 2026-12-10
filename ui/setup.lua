@@ -4,7 +4,6 @@
 return function(Ctx)
     local Services          = Ctx.Services
     local UserInputService  = Services.UserInputService
-    local RunService        = Services.RunService
     local LocalPlayer       = Services.LocalPlayer
     local State             = Ctx.State
     local globals           = Ctx.globals
@@ -285,14 +284,10 @@ return function(Ctx)
             frame.Position = UDim2.fromOffset(math.floor(x), math.floor(y))
         end)
 
-        local lastUpdate = 0
-        Library:AddConnection(RunService.Heartbeat, function()
-            local now = tick()
-            if now - lastUpdate < 0.5 then return end
-            lastUpdate = now
-            if State.watermarkEnabled ~= false
-                and State.WatermarkGui and State.WatermarkGui.Parent then
-                refresh()
+        task.spawn(function()
+            while State.WatermarkGui and State.WatermarkGui.Parent do
+                task.wait(0.5)
+                if State.watermarkEnabled ~= false then refresh() end
             end
         end)
     end

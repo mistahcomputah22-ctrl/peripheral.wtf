@@ -242,41 +242,57 @@ return function(Ctx)
     end
 
     local function applyNoMuzzleFlash(enabled)
-        local function muteFlash(char)
-            if not char then return end
-            for _, desc in ipairs(char:GetDescendants()) do
-                if desc:IsA("ParticleEmitter") or desc:IsA("Beam") or desc:IsA("SpecialMesh") then
-                    local name = desc.Name:lower()
-                    if name:find("muzzle") or name:find("flash") or name:find("fire") or name:find("smoke") then
-                        desc.Enabled = not enabled
-                    end
-                end
-            end
-            char.DescendantAdded:Connect(function(desc)
-                if not State.NoMuzzleFlash then return end
-                if desc:IsA("ParticleEmitter") or desc:IsA("Beam") then
-                    local name = desc.Name:lower()
-                    if name:find("muzzle") or name:find("flash") or name:find("fire") or name:find("smoke") then
-                        desc.Enabled = false
-                    end
-                end
-            end)
+        State.NoMuzzleFlash = enabled
+
+        if State._muzzleDescConn then
+            State._muzzleDescConn:Disconnect()
+            State._muzzleDescConn = nil
+        end
+        if State._muzzleCharConn then
+            State._muzzleCharConn:Disconnect()
+            State._muzzleCharConn = nil
         end
 
-        State.NoMuzzleFlash = enabled
+        local function muteDesc(desc)
+            if not desc:IsA("ParticleEmitter") and not desc:IsA("Beam") then
+                return
+            end
+            local name = desc.Name:lower()
+            if name:find("muzzle") or name:find("flash") or name:find("fire") or name:find("smoke") then
+                desc.Enabled = not enabled
+            end
+        end
+
+        local function muteFlash(char)
+            if not char then return end
+            if State._muzzleDescConn then
+                State._muzzleDescConn:Disconnect()
+                State._muzzleDescConn = nil
+            end
+            for _, desc in ipairs(char:GetDescendants()) do muteDesc(desc) end
+            if enabled then
+                State._muzzleDescConn = char.DescendantAdded:Connect(function(desc)
+                    if not State.NoMuzzleFlash then return end
+                    muteDesc(desc)
+                end)
+            end
+        end
+
         if LocalPlayer.Character then muteFlash(LocalPlayer.Character) end
-        if State._muzzleCharConn then State._muzzleCharConn:Disconnect() end
-        State._muzzleCharConn = LocalPlayer.CharacterAdded:Connect(function(char)
-            task.wait(0.5)
-            muteFlash(char)
-        end)
+        if enabled then
+            State._muzzleCharConn = LocalPlayer.CharacterAdded:Connect(function(char)
+                task.wait(0.5)
+                if not State.NoMuzzleFlash then return end
+                muteFlash(char)
+            end)
+        end
     end
 
     hookReload()
     hookReloadOnEquip()
     hookFireModeOnEquip()
 
-    LocalPlayer.CharacterAdded:Connect(function()
+    State.Connections.weaponCharConn = LocalPlayer.CharacterAdded:Connect(function()
         task.wait(1)
         hookReload()
         hookReloadOnEquip()

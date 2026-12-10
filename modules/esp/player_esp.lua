@@ -35,7 +35,8 @@ return function(Ctx)
     local ROOT_FRAC = TOP_OFF / (TOP_OFF + BOT_OFF)
 
     -- Boxes / health bars beyond this range are sub-pixel clutter anyway.
-    local FAR_RENDER_LIMIT = 1500
+    local FAR_RENDER_LIMIT    = 1500
+    local FAR_RENDER_LIMIT_SQ = FAR_RENDER_LIMIT * FAR_RENDER_LIMIT
 
     local function propCache(data, obj)
         local c = data._c[obj]
@@ -79,16 +80,27 @@ return function(Ctx)
     end
 
     local function drawLine(data, obj, x1, y1, x2, y2, color)
+        local c = propCache(data, obj)
         setColor(data, obj, color)
-        setrenderproperty(obj, "From", V2(x1, y1))
-        setrenderproperty(obj, "To", V2(x2, y2))
+        if c.fx ~= x1 or c.fy ~= y1 then
+            c.fx, c.fy = x1, y1
+            setrenderproperty(obj, "From", V2(x1, y1))
+        end
+        if c.tx ~= x2 or c.ty ~= y2 then
+            c.tx, c.ty = x2, y2
+            setrenderproperty(obj, "To", V2(x2, y2))
+        end
         setVis(data, obj, true)
     end
 
     local function drawText(data, obj, text, color, x, y)
+        local c = propCache(data, obj)
         setText(data, obj, text)
         setColor(data, obj, color)
-        setrenderproperty(obj, "Position", V2(x, y))
+        if c.px ~= x or c.py ~= y then
+            c.px, c.py = x, y
+            setrenderproperty(obj, "Position", V2(x, y))
+        end
         setVis(data, obj, true)
     end
 
@@ -329,20 +341,24 @@ return function(Ctx)
         SetupChams(player)
     end
 
+    local scheduleRebuildCache
+
     for _, player in ipairs(Players:GetPlayers()) do setupPlayerESP(player) end
 
-    Players.PlayerAdded:Connect(function(player)
+    State.Connections.playerAddedConn = Players.PlayerAdded:Connect(function(player)
         if Ctx.Library and Ctx.Library.Notify then
             Ctx.Library:Notify(player.Name .. " joined the server", 4)
         end
+        if scheduleRebuildCache then scheduleRebuildCache(1.0) end
         task.wait(0.5)
         setupPlayerESP(player)
     end)
 
-    Players.PlayerRemoving:Connect(function(player)
+    State.Connections.playerRemovingConn = Players.PlayerRemoving:Connect(function(player)
         if Ctx.Library and Ctx.Library.Notify then
             Ctx.Library:Notify(player.Name .. " left the server", 4)
         end
+        if scheduleRebuildCache then scheduleRebuildCache(0.1) end
         RemoveESP(player)
     end)
 
@@ -374,7 +390,7 @@ return function(Ctx)
     task.defer(rebuildAR2CharacterCache)
 
     local cacheRebuildPending = false
-    local function scheduleRebuildCache(delay)
+    scheduleRebuildCache = function(delay)
         if cacheRebuildPending then return end
         cacheRebuildPending = true
         task.delay(delay, function()
@@ -382,9 +398,6 @@ return function(Ctx)
             cacheRebuildPending = false
         end)
     end
-
-    Players.PlayerAdded:Connect(function()   scheduleRebuildCache(1.0) end)
-    Players.PlayerRemoving:Connect(function() scheduleRebuildCache(0.1) end)
 
     local function getCachedHealth(player, data, ar2Char)
         local uid = player.UserId
@@ -408,7 +421,11 @@ return function(Ctx)
 
         mhp = math.max(mhp, 1)
         hp  = clamp(hp, 0, mhp)
-        State.HealthCache[uid] = { hp = hp, mhp = mhp, t = now }
+        if c then
+            c.hp, c.mhp, c.t = hp, mhp, now
+        else
+            State.HealthCache[uid] = { hp = hp, mhp = mhp, t = now }
+        end
         return hp, mhp
     end
 
@@ -425,16 +442,46 @@ return function(Ctx)
                 if w then nm = w.Name; eq = true end
             end
         end)
-        State.WeaponCache[player] = { nm = nm, eq = eq, t = now }
+        if c then
+            c.nm, c.eq, c.t = nm, eq, now
+        else
+            State.WeaponCache[player] = { nm = nm, eq = eq, t = now }
+        end
         return nm, eq
     end
 
+    local espActive = true
     local function UpdateESP(mousePos, vpX, vpY)
         local esp = globals.ESP
+
+        -- Budgets and caches are shared with the aimbot, so keep them ticking
+        -- even while the ESP itself is switched off.
+        State.RaycastCount       = 0
+        State.AimbotRaycastCount = 0
+        State.VisibilityFrame   += 1
+        local frameId = State.VisibilityFrame
+        local now = tick()
+
+        if frameId % 300 == 0 then
+            for part in next, State.VisibilityCache do
+                if not part or not part.Parent then State.VisibilityCache[part] = nil end
+            end
+            for uid, c in next, State.HealthCache do
+                if (now - c.t) > 2 then State.HealthCache[uid] = nil end
+            end
+            for plr, c in next, State.WeaponCache do
+                if (now - c.t) > 2 then State.WeaponCache[plr] = nil end
+            end
+        end
+
         if not esp.Enabled then
-            for _, data in next, State.ESPObjects do hideAll(data) end
+            if espActive then
+                espActive = false
+                for _, data in next, State.ESPObjects do hideAll(data) end
+            end
             return
         end
+        espActive = true
 
         local Camera = Services.Camera
         if not Camera then return end
@@ -472,24 +519,6 @@ return function(Ctx)
         local nameColor   = esp.NameColor
         local hpLow, hpNorm = esp.HealthLowColor, esp.HealthNormalColor
 
-        State.RaycastCount       = 0
-        State.AimbotRaycastCount = 0
-        State.VisibilityFrame   += 1
-        local frameId = State.VisibilityFrame
-        local now = tick()
-
-        if frameId % 300 == 0 then
-            for part in next, State.VisibilityCache do
-                if not part or not part.Parent then State.VisibilityCache[part] = nil end
-            end
-            for uid, c in next, State.HealthCache do
-                if (now - c.t) > 2 then State.HealthCache[uid] = nil end
-            end
-            for plr, c in next, State.WeaponCache do
-                if (now - c.t) > 2 then State.WeaponCache[plr] = nil end
-            end
-        end
-
         for player, data in next, State.ESPObjects do
             local character = data.Character
             local humanoid  = data.Humanoid
@@ -517,17 +546,25 @@ return function(Ctx)
                 hideAll(data); continue
             end
 
-            local distance = msqrt(distSq)
-            local nearRange = distance <= FAR_RENDER_LIMIT
+            local nearRange = distSq <= FAR_RENDER_LIMIT_SQ
 
             local topRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y + TOP_OFF, rootPos.Z))
-            local botRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y - BOT_OFF, rootPos.Z))
-            if topRaw.Z <= 0 or botRaw.Z <= 0 then
+            if topRaw.Z <= 0 then
                 hideAll(data); continue
             end
 
             local topX, topY = topRaw.X, topRaw.Y
-            local botX, botY = botRaw.X, botRaw.Y
+            local botX, botY = topX, topY
+            -- The bottom projection is only needed for close-range boxes and
+            -- for labels/tracers; skip it for distant name-only ESP.
+            if nearRange or showDist or showWeapon or showTracers then
+                local botRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y - BOT_OFF, rootPos.Z))
+                if botRaw.Z <= 0 then
+                    hideAll(data); continue
+                end
+                botX, botY = botRaw.X, botRaw.Y
+            end
+
             local height     = mabs(botY - topY)
             local width      = height * 0.5
             local left       = topX - width * 0.5
@@ -678,7 +715,7 @@ return function(Ctx)
             end
 
             if showDist then
-                local dInt = mfloor(distance)
+                local dInt = mfloor(msqrt(distSq))
                 if dInt ~= data._distInt then
                     data._distInt = dInt
                     data._distStr = dInt .. "m"

@@ -112,6 +112,11 @@ local State            = Ctx.State
 local globals          = Ctx.globals
 local WorldToScreen    = Ctx.Utils.WorldToScreen
 
+local fovVisible  = false
+local fovRadius   = nil
+local fovColor    = nil
+local snapVisible = false
+
 local function MainLoop()
     State.Connections.inputBeganConn = UserInputService.InputBegan:Connect(function(input, gpe)
         if gpe then return end
@@ -138,11 +143,22 @@ local function MainLoop()
         Ctx.ESP.renderWorldESP()
 
         if globals.Aimbot.ShowFOV then
+            local radius = globals.SilentAim.Enabled and globals.SilentAim.FOV or globals.Aimbot.FOV
             setrenderproperty(State.FOVCircle, "Position", mousePos)
-            setrenderproperty(State.FOVCircle, "Radius",   globals.SilentAim.Enabled and globals.SilentAim.FOV or globals.Aimbot.FOV)
-            setrenderproperty(State.FOVCircle, "Color",    globals.Aimbot.FOVColor)
-            setrenderproperty(State.FOVCircle, "Visible",  true)
-        else
+            if fovRadius ~= radius then
+                fovRadius = radius
+                setrenderproperty(State.FOVCircle, "Radius", radius)
+            end
+            if fovColor ~= globals.Aimbot.FOVColor then
+                fovColor = globals.Aimbot.FOVColor
+                setrenderproperty(State.FOVCircle, "Color", fovColor)
+            end
+            if not fovVisible then
+                fovVisible = true
+                setrenderproperty(State.FOVCircle, "Visible", true)
+            end
+        elseif fovVisible then
+            fovVisible = false
             setrenderproperty(State.FOVCircle, "Visible", false)
         end
 
@@ -170,15 +186,22 @@ local function MainLoop()
             end
 
             if globals.Aimbot.ShowSnapLines and target and targetPart and State.CurrentTargetScreenPos then
-                setrenderproperty(State.SnapLine, "From",    mousePos)
-                setrenderproperty(State.SnapLine, "To",      State.CurrentTargetScreenPos)
-                setrenderproperty(State.SnapLine, "Color",   globals.Aimbot.SnapLineColor)
-                setrenderproperty(State.SnapLine, "Visible", true)
-            else
+                setrenderproperty(State.SnapLine, "From",  mousePos)
+                setrenderproperty(State.SnapLine, "To",    State.CurrentTargetScreenPos)
+                setrenderproperty(State.SnapLine, "Color", globals.Aimbot.SnapLineColor)
+                if not snapVisible then
+                    snapVisible = true
+                    setrenderproperty(State.SnapLine, "Visible", true)
+                end
+            elseif snapVisible then
+                snapVisible = false
                 setrenderproperty(State.SnapLine, "Visible", false)
             end
         else
-            setrenderproperty(State.SnapLine, "Visible", false)
+            if snapVisible then
+                snapVisible = false
+                setrenderproperty(State.SnapLine, "Visible", false)
+            end
         end
 
         Ctx.Combat.RunTriggerbot(mousePos, Camera.CFrame.Position)
@@ -218,7 +241,20 @@ local function Cleanup()
     if State.Connections.lightingConn2      then State.Connections.lightingConn2:Disconnect() end
     if State.Connections.playerAddedConn    then State.Connections.playerAddedConn:Disconnect() end
     if State.Connections.playerRemovingConn then State.Connections.playerRemovingConn:Disconnect() end
+    if Ctx.World and Ctx.World.stopWallbangTagging then
+        pcall(Ctx.World.stopWallbangTagging)
+    end
+    if State.Connections.charAppearedConn   then State.Connections.charAppearedConn:Disconnect() end
+    if State.Connections.charGunConn        then State.Connections.charGunConn:Disconnect() end
+    if State.Connections.charClassConn      then State.Connections.charClassConn:Disconnect() end
+    if State.Connections.fireModeEquipConn  then State.Connections.fireModeEquipConn:Disconnect() end
     if State.fireModeEquipConn              then State.fireModeEquipConn:Disconnect() end
+    if State.Connections.predConn           then State.Connections.predConn:Disconnect() end
+    if State.Connections.weaponCharConn     then State.Connections.weaponCharConn:Disconnect() end
+    if State.wallbangTagConn                then State.wallbangTagConn:Disconnect() end
+    if State._muzzleCharConn                then State._muzzleCharConn:Disconnect() end
+    if State._muzzleDescConn                then State._muzzleDescConn:Disconnect() end
+    if State.fovTweenConn                   then State.fovTweenConn:Disconnect() end
     if Ctx.Combat.velTrackerConn            then Ctx.Combat.velTrackerConn:Disconnect() end
 
     local char = LocalPlayer.Character
