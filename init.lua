@@ -82,6 +82,7 @@ local MODULES = {
     "modules/visuals/appearance.lua",
     "modules/visuals/hitmarker.lua",
     "modules/misc.lua",
+    "modules/movement/fly.lua",
     "modules/esp/visibility.lua",
     "modules/esp/world_esp.lua",
     "modules/esp/player_esp.lua",
@@ -140,6 +141,8 @@ local function MainLoop()
         local mousePos = UserInputService:GetMouseLocation()
         local vp       = Camera.ViewportSize
         local vpX, vpY = vp.X, vp.Y
+
+        if Ctx.Fly and Ctx.Fly.update then Ctx.Fly.update() end
 
         Ctx.Visuals.drawCrosshair()
         Ctx.ESP.UpdateESP(mousePos, vpX, vpY)
@@ -242,6 +245,7 @@ end
 
 local function Cleanup()
     if Ctx.UI.SaveAutosave then pcall(Ctx.UI.SaveAutosave) end
+    if Ctx.Fly and Ctx.Fly.disable then pcall(Ctx.Fly.disable) end
 
     State.Prediction:setEnabled(false)
     table.clear(State.Prediction.Players)

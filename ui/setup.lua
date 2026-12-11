@@ -389,6 +389,12 @@ return function(Ctx)
             callback = function() flipOption("ZombieCircleEnabled") end,
         })
 
+        local MoveSec = col1:AddSection("Movement")
+        MoveSec:AddBind({
+            flag = "FlyToggleKey", text = "Fly Toggle",
+            callback = function() flipOption("FlyEnabled") end,
+        })
+
         local MenuSec = col1:AddSection("Menu")
         MenuSec:AddBind({
             flag = "WatermarkToggleKey", text = "Toggle Watermark",
@@ -689,6 +695,13 @@ return function(Ctx)
 
     local function buildMiscTab(tab)
         local col1, col2 = tab:AddColumn(), tab:AddColumn()
+
+        local Move = col1:AddSection("Movement")
+        addToggle(Move, "FlyEnabled", "Fly", globals.Fly.Enabled, function(v)
+            globals.Fly.Enabled = v
+            if not v and Ctx.Fly and Ctx.Fly.disable then Ctx.Fly.disable() end
+        end)
+        addSlider(Move, "FlySpeed", "Fly Speed", 10, 300, globals.Fly.Speed, function(v) globals.Fly.Speed = v end)
 
         local MiscBox = col1:AddSection("Misc")
         addToggle(MiscBox, "ZombieCircleEnabled", "Zombie Circle", globals.ZombieCircle.Enabled, function(v) globals.ZombieCircle.Enabled = v end)

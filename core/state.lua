@@ -326,6 +326,7 @@ return function(Ctx)
 
         KillSay           = { Enabled = false },
         ZombieCircle      = { Enabled = false, Radius = 8, Speed = 90 },
+        Fly               = { Enabled = false, Speed = 60 },
         zombieList        = {},
         GlobalFlinchMod   = 1,
         PredictionEnabled = false,
