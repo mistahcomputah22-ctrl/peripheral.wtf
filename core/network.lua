@@ -3,6 +3,7 @@
 
 return function(Ctx)
     local network = require(game:GetService("ReplicatedStorage").Client.Libraries.Network)
+    local oldSend = network.Send
 
     -- Packet names are static; a hash lookup beats scanning two arrays on
     -- every single network send.
