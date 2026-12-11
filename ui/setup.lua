@@ -795,6 +795,19 @@ return function(Ctx)
         addColor(MenuSec, "Menu Accent Color", "Menu Accent Color",
             Library.flags["Menu Accent Color"] or Color3.fromRGB(170, 85, 255),
             function(v) applyAccent(v) end)
+
+        local ScriptSec = col2:AddSection("Script")
+        local unloading = false
+        ScriptSec:AddButton({
+            flag = "UnloadScript", text = "Unload Script",
+            callback = function()
+                if unloading then return end
+                unloading = true
+                if type(Library.Unload) == "function" then
+                    pcall(function() Library:Unload() end)
+                end
+            end,
+        })
     end
 
     local function SetupUI()
