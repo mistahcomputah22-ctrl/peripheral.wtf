@@ -5,7 +5,6 @@ return function(Ctx)
     local Services         = Ctx.Services
     local RunService       = Services.RunService
     local UserInputService = Services.UserInputService
-    local LocalPlayer      = Services.LocalPlayer
     local V2               = Ctx.Math.V2
     local RGB              = Ctx.Math.RGB
     local State            = Ctx.State
@@ -74,16 +73,6 @@ return function(Ctx)
         applyProps(State.chCircle,        { Visible = false, Filled = false, ZIndex = 5, NumSides = 64 })
         applyProps(State.chCircleOutline, { Visible = false, Filled = false, ZIndex = 4, NumSides = 64 })
 
-        applyProps(State.visText, {
-            Visible      = false,
-            Size         = 14,
-            Font         = 2,
-            Center       = true,
-            Outline      = true,
-            OutlineColor = RGB(0, 0, 0),
-            ZIndex       = 10,
-        })
-
         return silentVisParams
     end
 
@@ -132,12 +121,6 @@ return function(Ctx)
             end)
         end)
     end
-
-    local _crosshairVisRP = RaycastParams.new()
-    _crosshairVisRP.FilterType = Enum.RaycastFilterType.Blacklist
-
-    local VIS_GREEN = RGB(0, 255, 0)
-    local VIS_RED   = RGB(255, 0, 0)
 
     -- Only touch a Drawing property when its value actually changed, so a
     -- static crosshair costs zero property writes per frame.
@@ -190,12 +173,9 @@ return function(Ctx)
         setProp(State.chCircleOutline, "Visible", false)
     end
 
-    local _visFilter = {}
-
     local function drawCrosshair()
         if not globals.Crosshair.Enabled then
             hideCrosshair()
-            setProp(State.visText, "Visible", false)
             return
         end
 
@@ -324,39 +304,6 @@ return function(Ctx)
             setProp(State.chDot, "Visible",  true)
         else
             hideCrosshair()
-        end
-
-        if cfg.ShowVisibility and State.CurrentTargetPart then
-            local data      = State.CurrentTarget and State.ESPObjects[State.CurrentTarget]
-            local char      = data and data.Character
-            local checkPart = (data and data.Head) or State.CurrentTargetPart
-            local now       = tick()
-
-            -- Visibility changes slowly; 10 Hz is plenty and saves a raycast
-            -- on every rendered frame.
-            if checkPart ~= State._crosshairVisPart or now >= (State._crosshairVisNext or 0) then
-                State._crosshairVisPart = checkPart
-                State._crosshairVisNext = now + 0.1
-
-                table.clear(_visFilter)
-                _visFilter[1] = LocalPlayer.Character
-                if char then _visFilter[2] = char end
-                _crosshairVisRP.FilterDescendantsInstances = _visFilter
-
-                local camPos  = Camera.CFrame.Position
-                local result  = workspace:Raycast(camPos, checkPart.Position - camPos, _crosshairVisRP)
-                local visible = result == nil
-                State._crosshairVisResult = visible
-                setProp(State.visText, "Text",  visible and "Visible" or "Not visible")
-                setProp(State.visText, "Color", visible and VIS_GREEN or VIS_RED)
-            end
-
-            setProp(State.visText, "Position", V2(cx, cy + s + g + 25))
-            setProp(State.visText, "Visible",  true)
-        else
-            State._crosshairVisPart = nil
-            State._crosshairVisNext = 0
-            setProp(State.visText, "Visible", false)
         end
     end
 

@@ -12,6 +12,8 @@ return function(Ctx)
     local getPlayerChar     = Ctx.Misc.getPlayerChar
     local network           = Ctx.Network
     local Combat            = Ctx.Combat
+    local getUpvalue        = (debug and debug.getupvalue) or getupvalue
+    local setUpvalue        = (debug and debug.setupvalue) or setupvalue
 
     local function sendReload(id, ammoId, isInternal, magSize)
         network:Send("Character Reload Firearm Initiated", id, ammoId)
@@ -146,9 +148,54 @@ return function(Ctx)
         end)
     end
 
+    local function readUpvalue(fn, index)
+        if type(getUpvalue) ~= "function" then return nil, nil end
+        local ok, a, b = pcall(getUpvalue, fn, index)
+        if not ok then return nil, nil end
+        if type(a) == "string" and b ~= nil then return b, a end
+        if type(b) == "string" and a ~= nil then return a, b end
+        if type(a) == "string" then return nil, a end
+        return a, nil
+    end
+
+    local function resolveRecoilUpvalue()
+        local fn = State.originalFireFunction or State.originalFire
+        if type(fn) ~= "function" then return nil end
+
+        local index = tonumber(State.recoilUpvalIndex)
+        if index and type(State.originalRecoilUpval) == "function" then
+            return index, State.originalRecoilUpval, State.recoilUpvalName
+        end
+
+        if index then
+            local value, name = readUpvalue(fn, index)
+            if type(value) == "function" then
+                State.recoilUpvalIndex    = index
+                State.originalRecoilUpval = value
+                State.recoilUpvalName     = name
+                return index, value, name
+            end
+        end
+
+        for i = 1, 64 do
+            local value, name = readUpvalue(fn, i)
+            if value == nil and name == nil then break end
+            if type(value) == "function" and type(name) == "string" then
+                local lower = name:lower()
+                if lower:find("fireimpulse", 1, true) or lower:find("recoil", 1, true) then
+                    State.recoilUpvalIndex    = i
+                    State.originalRecoilUpval = value
+                    State.recoilUpvalName     = name
+                    return i, value, name
+                end
+            end
+        end
+        return nil
+    end
+
     local noRecoilWrapper
-    local function buildNoRecoilWrapper()
-        local original = State.originalRecoilUpval
+    local function buildNoRecoilWrapper(original)
+        original = original or State.originalRecoilUpval
         if type(original) ~= "function" then return nil end
 
         -- getFireImpulse may return loose numbers/vectors or a table of them
@@ -181,11 +228,9 @@ return function(Ctx)
         end
     end
 
-    -- value: 0-100 (0 = stock recoil, 50 = half recoil, 100 = none).
+    -- value: 0-100 (0 = stock recoil, 50 = half recoil, 95 = 5% left).
     local function applyNoRecoil(value)
         if not State.originalFireFunction then return end
-        local original = State.originalRecoilUpval
-        if type(original) ~= "function" then return end
 
         local percent = tonumber(value)
         if percent == nil then
@@ -194,14 +239,21 @@ return function(Ctx)
         percent = math.clamp(percent, 0, 100)
         State.noRecoilStrength = percent / 100
 
-        local index = State.recoilUpvalIndex
-        if type(index) ~= "number" then return end
+        local index, original = resolveRecoilUpvalue()
+        if type(index) ~= "number" or type(original) ~= "function" then
+            if not State.noRecoilWarned then
+                State.noRecoilWarned = true
+                warn("[peripheral.wtf] No Recoil: could not locate AR2 getFireImpulse")
+            end
+            return
+        end
+
         if percent == 0 then
-            pcall(debug.setupvalue, State.originalFireFunction, index, original)
+            pcall(setUpvalue, State.originalFireFunction, index, original)
         else
-            noRecoilWrapper = noRecoilWrapper or buildNoRecoilWrapper()
+            noRecoilWrapper = buildNoRecoilWrapper(original)
             if noRecoilWrapper then
-                pcall(debug.setupvalue, State.originalFireFunction, index, noRecoilWrapper)
+                pcall(setUpvalue, State.originalFireFunction, index, noRecoilWrapper)
             end
         end
     end

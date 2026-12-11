@@ -81,6 +81,7 @@ return function(Ctx)
     Ctx.UI.SaveAutosave = saveAutosave
 
     local syncBindings
+    local applyCombatPalette
 
     local function configExists(name)
         local ok, configs = pcall(function() return Library:GetConfigs() end)
@@ -96,6 +97,7 @@ return function(Ctx)
         State.autosaveLoading = true
         pcall(function() Library:LoadConfig(AUTOSAVE_NAME) end)
         syncBindings()
+        task.delay(0.5, applyCombatPalette)
         task.delay(1, function()
             State.autosaveLoading = false
             syncBindings()
@@ -141,6 +143,19 @@ return function(Ctx)
         end
     end
     Ctx.UI.SyncBindings = syncBindings
+
+    -- Old configs saved the original blue defaults. Move the combat visuals
+    -- to the purple palette once, without touching any ESP color.
+    applyCombatPalette = function()
+        local purple  = Color3.fromRGB(170, 85, 255)
+        local oldBlue = Color3.fromRGB(0, 0, 255)
+        for _, flag in ipairs({ "CrosshairColor", "FOVColor", "SnapLineColor" }) do
+            local option = Library.options[flag]
+            if option and option.color and option.color == oldBlue then
+                option:SetColor(purple)
+            end
+        end
+    end
 
     local function applyAccent(v)
         Library.flags["Menu Accent Color"] = v
@@ -306,21 +321,6 @@ return function(Ctx)
     local function buildKeybindsTab(tab)
         local col1, col2 = tab:AddColumn(), tab:AddColumn()
 
-        local MenuSec = col1:AddSection("Menu")
-        MenuSec:AddBind({
-            flag = "MenuKeybind", text = "Menu Keybind",
-            key = Enum.KeyCode.End,
-            callback = function()
-                Library:Close()
-            end,
-        })
-        MenuSec:AddBind({
-            flag = "WatermarkToggleKey", text = "Toggle Watermark",
-            callback = function()
-                flipOption("WatermarkEnabled")
-            end,
-        })
-
         local CombatSec = col1:AddSection("Combat")
         local aimBind
         aimBind = CombatSec:AddBind({
@@ -333,12 +333,20 @@ return function(Ctx)
             end,
         })
         CombatSec:AddBind({
-            flag = "TriggerToggleKey", text = "Triggerbot Toggle",
-            callback = function() flipOption("TriggerEnabled") end,
+            flag = "AimbotToggleKey", text = "Aimbot Toggle",
+            callback = function() flipOption("AimEnabled") end,
         })
         CombatSec:AddBind({
             flag = "SilentAimToggleKey", text = "Silent Aim Toggle",
             callback = function() flipOption("SilentAimEnabled") end,
+        })
+        CombatSec:AddBind({
+            flag = "TriggerToggleKey", text = "Triggerbot Toggle",
+            callback = function() flipOption("TriggerEnabled") end,
+        })
+        CombatSec:AddBind({
+            flag = "WallbangToggleKey", text = "Magic Bullet / Wallbang",
+            callback = function() flipOption("MagicWallbang") end,
         })
 
         local VisualSec = col2:AddSection("Visuals")
@@ -347,25 +355,57 @@ return function(Ctx)
             callback = function() flipOption("ESPEnabled") end,
         })
         VisualSec:AddBind({
+            flag = "CorpseESPToggleKey", text = "Corpse ESP Toggle",
+            callback = function() flipOption("CorpseESPEnabled") end,
+        })
+        VisualSec:AddBind({
             flag = "ChamsToggleKey", text = "Chams Toggle",
             callback = function() flipOption("ChamsEnabled") end,
+        })
+        VisualSec:AddBind({
+            flag = "VehicleESPToggleKey", text = "Vehicle ESP Toggle",
+            callback = function() flipOption("VehicleESPEnabled") end,
         })
         VisualSec:AddBind({
             flag = "CrosshairToggleKey", text = "Crosshair Toggle",
             callback = function() flipOption("CrosshairEnabled") end,
         })
 
-        col2:AddSection("Notes"):AddLabel("Click a [key] box, then press any key")
+        local WorldSec = col2:AddSection("World")
+        WorldSec:AddBind({
+            flag = "FullBrightToggleKey", text = "Full Bright Toggle",
+            callback = function() flipOption("FullBright") end,
+        })
+        WorldSec:AddBind({
+            flag = "NoFogToggleKey", text = "No Fog Toggle",
+            callback = function() flipOption("NoFog") end,
+        })
+        WorldSec:AddBind({
+            flag = "CustomAmbientToggleKey", text = "Custom Ambient Toggle",
+            callback = function() flipOption("AmbientEnabled") end,
+        })
+        WorldSec:AddBind({
+            flag = "ZombieCircleToggleKey", text = "Zombie Circle Toggle",
+            callback = function() flipOption("ZombieCircleEnabled") end,
+        })
+
+        local MenuSec = col1:AddSection("Menu")
+        MenuSec:AddBind({
+            flag = "WatermarkToggleKey", text = "Toggle Watermark",
+            callback = function()
+                flipOption("WatermarkEnabled")
+            end,
+        })
     end
 
     local function addToggle(section, flag, text, state, callback)
         return section:AddToggle({ flag = flag, text = text, state = state, callback = callback })
     end
 
-    local function addSlider(section, flag, text, min, max, value, callback, float)
+    local function addSlider(section, flag, text, min, max, value, callback, float, suffix)
         return section:AddSlider({
             flag = flag, text = text, min = min, max = max, value = value,
-            float = float or 1, callback = callback,
+            float = float or 1, suffix = suffix, callback = callback,
         })
     end
 
@@ -512,18 +552,16 @@ return function(Ctx)
         addSlider(Trigger, "TriggerMaxDist", "Max Distance", 50, 5000, globals.Triggerbot.MaxDistance, function(v) globals.Triggerbot.MaxDistance = v end)
 
         local Magic = col2:AddSection("Magic Bullet & Wallbang")
-        addToggle(Magic, "MagicBulletEnabled", "Magic Bullet", State.magicEnabled, function(v) State.magicEnabled = v end)
-        addSlider(Magic, "MagicRange", "Max Range", 100, 3000, State.magicRange, function(v) State.magicRange = v end)
-        addSlider(Magic, "MagicScanRadius", "Scan Radius", 2, 20, State.magicScanRadius, function(v) State.magicScanRadius = v end)
-        addToggle(Magic, "Wallbang", "Wallbang", globals.Wallbang.Enabled, function(v)
+        addToggle(Magic, "MagicWallbang", "Magic Bullet / Wallbang", State.magicEnabled or globals.Wallbang.Enabled, function(v)
+            State.magicEnabled = v
             globals.Wallbang.Enabled = v
             if v then World.startWallbangTagging() else World.stopWallbangTagging() end
         end)
-        addSlider(Magic, "WallbangDepth", "Penetration Depth", 10, 300, State.wallbangDepth, function(v) State.wallbangDepth = v end)
-        addSlider(Magic, "WallbangFalloff", "Direction Falloff", 0, 100, State.wallbangFalloff * 100, function(v) State.wallbangFalloff = v / 100 end)
+        addSlider(Magic, "MagicRange", "Max Range", 100, 3000, State.magicRange, function(v) State.magicRange = v end)
 
         local WepMods = col2:AddSection("Weapon Mods")
-        addSlider(WepMods, "NoRecoilStrength", "No Recoil", 0, 100, 0, function(v) Combat.applyNoRecoil(v) end)
+        addSlider(WepMods, "NoRecoilStrength", "No Recoil", 0, 100, math.floor((State.noRecoilStrength or 0) * 100 + 0.5),
+            function(v) Combat.applyNoRecoil(v) end, 1, "%")
         addToggle(WepMods, "NoSpread",      "No Spread",      false, function(v) Combat.applyNoSpread(v) end)
         addToggle(WepMods, "AllFireModes",  "All Fire Modes", false, function(v) Combat.applyAllFireModes(v) end)
         addToggle(WepMods, "InstantReload", "Instant Reload", false, function(v)
@@ -598,21 +636,33 @@ return function(Ctx)
         end)
 
         local Cross = col1:AddSection("Crosshair")
-        addToggle(Cross, "CrosshairEnabled",        "Crosshair",       globals.Crosshair.Enabled,        function(v) globals.Crosshair.Enabled        = v end)
-        addToggle(Cross, "CrosshairDot",            "Center Dot",      globals.Crosshair.Dot,            function(v) globals.Crosshair.Dot            = v end)
-        addToggle(Cross, "CrosshairOutline",        "Outline",         globals.Crosshair.Outline,        function(v) globals.Crosshair.Outline        = v end)
-        addToggle(Cross, "CrosshairSpin",           "Spin",            globals.Crosshair.Spin,           function(v) globals.Crosshair.Spin           = v end)
-        addToggle(Cross, "CrosshairFollowMouse",    "Follow Mouse",    globals.Crosshair.FollowMouse,    function(v) globals.Crosshair.FollowMouse    = v end)
-        addToggle(Cross, "CrosshairShowVisibility", "Show Visibility", globals.Crosshair.ShowVisibility, function(v)
-            globals.Crosshair.ShowVisibility = v
-            if not v then setrenderproperty(State.visText, "Visible", false) end
-        end)
-        addList(Cross, "CrosshairStyle", "Style", { "Cross", "Circle", "Dot", "TCross" }, globals.Crosshair.Style,
-            function(v) globals.Crosshair.Style = v end)
-        addSlider(Cross, "CrosshairSize", "Size", 2, 30, globals.Crosshair.Size, function(v) globals.Crosshair.Size = v end)
-        addSlider(Cross, "CrosshairGap", "Gap", 0, 20, globals.Crosshair.Gap, function(v) globals.Crosshair.Gap = v end)
-        addSlider(Cross, "CrosshairThickness", "Thickness", 1, 5, globals.Crosshair.Thickness, function(v) globals.Crosshair.Thickness = v end, 0.25)
+        local crossAdvanced = {}
+        local function refreshCrosshairAdvanced()
+            local toggle = Library.options.CrosshairCustomize
+            local show = toggle and toggle.state or false
+            for _, option in ipairs(crossAdvanced) do
+                if option.main then option.main.Visible = show end
+            end
+        end
+        local function advancedCrosshair(option)
+            crossAdvanced[#crossAdvanced + 1] = option
+            return option
+        end
+        Ctx.UI.ApplyCrosshairAdvanced = refreshCrosshairAdvanced
+
+        addToggle(Cross, "CrosshairEnabled", "Crosshair", globals.Crosshair.Enabled, function(v) globals.Crosshair.Enabled = v end)
         addColor(Cross, "CrosshairColor", "Crosshair Color", globals.Crosshair.Color, function(v) globals.Crosshair.Color = v end)
+        addToggle(Cross, "CrosshairCustomize", "Customize", false, function() refreshCrosshairAdvanced() end)
+
+        advancedCrosshair(addToggle(Cross, "CrosshairDot", "Center Dot", globals.Crosshair.Dot, function(v) globals.Crosshair.Dot = v end))
+        advancedCrosshair(addToggle(Cross, "CrosshairOutline", "Outline", globals.Crosshair.Outline, function(v) globals.Crosshair.Outline = v end))
+        advancedCrosshair(addToggle(Cross, "CrosshairSpin", "Spin", globals.Crosshair.Spin, function(v) globals.Crosshair.Spin = v end))
+        advancedCrosshair(addToggle(Cross, "CrosshairFollowMouse", "Follow Mouse", globals.Crosshair.FollowMouse, function(v) globals.Crosshair.FollowMouse = v end))
+        advancedCrosshair(addList(Cross, "CrosshairStyle", "Style", { "Cross", "Circle", "Dot", "TCross" }, globals.Crosshair.Style,
+            function(v) globals.Crosshair.Style = v end))
+        advancedCrosshair(addSlider(Cross, "CrosshairSize", "Size", 2, 30, globals.Crosshair.Size, function(v) globals.Crosshair.Size = v end))
+        advancedCrosshair(addSlider(Cross, "CrosshairGap", "Gap", 0, 20, globals.Crosshair.Gap, function(v) globals.Crosshair.Gap = v end))
+        advancedCrosshair(addSlider(Cross, "CrosshairThickness", "Thickness", 1, 5, globals.Crosshair.Thickness, function(v) globals.Crosshair.Thickness = v end, 0.25))
 
         local Gun = col2:AddSection("Gun")
         addToggle(Gun, "GunEnabled", "Custom Gun Appearance", State.gunEnabled, function(v)
@@ -712,6 +762,7 @@ return function(Ctx)
                 if name and name ~= "" then
                     pcall(function() Library:LoadConfig(name) end)
                     syncBindings()
+                    task.delay(0.5, applyCombatPalette)
                 end
             end,
         })
@@ -731,13 +782,19 @@ return function(Ctx)
         })
 
         local MenuSec = col2:AddSection("Menu")
+        MenuSec:AddBind({
+            flag = "MenuKeybind", text = "Menu Keybind",
+            key = Enum.KeyCode.End,
+            callback = function()
+                Library:Close()
+            end,
+        })
         addToggle(MenuSec, "WatermarkEnabled", "Watermark", State.watermarkEnabled ~= false, function(v)
             Ctx.UI.SetWatermarkEnabled(v)
         end)
         addColor(MenuSec, "Menu Accent Color", "Menu Accent Color",
             Library.flags["Menu Accent Color"] or Color3.fromRGB(170, 85, 255),
             function(v) applyAccent(v) end)
-        MenuSec:AddLabel("Menu keybind is configurable in Keybinds")
     end
 
     local function SetupUI()
@@ -766,6 +823,8 @@ return function(Ctx)
         if Library.base and not Library.base.Parent then
             Library.base.Parent = LocalPlayer.PlayerGui
         end
+
+        if Ctx.UI.ApplyCrosshairAdvanced then Ctx.UI.ApplyCrosshairAdvanced() end
 
         buildWatermark()
         loadAutosave()

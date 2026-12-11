@@ -116,6 +116,7 @@ local fovVisible  = false
 local fovRadius   = nil
 local fovColor    = nil
 local snapVisible = false
+local snapScanNext = 0
 
 local function MainLoop()
     State.Connections.inputBeganConn = UserInputService.InputBegan:Connect(function(input, gpe)
@@ -125,10 +126,12 @@ local function MainLoop()
 
     State.Connections.inputEndedConn = UserInputService.InputEnded:Connect(function(input)
         if Ctx.Combat.MatchesKey(input) then
-            State.AimbotActive           = false
-            State.CurrentTarget          = nil
-            State.CurrentTargetPart      = nil
-            State.CurrentTargetScreenPos = nil
+            State.AimbotActive = false
+            if not globals.Aimbot.ShowSnapLines then
+                State.CurrentTarget          = nil
+                State.CurrentTargetPart      = nil
+                State.CurrentTargetScreenPos = nil
+            end
         end
     end)
 
@@ -166,26 +169,49 @@ local function MainLoop()
             Ctx.Misc.zombieCircle()
         end
 
-        if globals.Aimbot.Enabled and State.AimbotActive then
-            State.AimbotRaycastCount = 0
+        local aimActive = globals.Aimbot.Enabled and State.AimbotActive
+        local snapLines = globals.Aimbot.ShowSnapLines
 
-            local target, targetPart = Ctx.Combat.GetClosestPlayer(mousePos)
-            if target and targetPart then
-                local aimPosition = targetPart.Position
+        -- Snap lines follow the first player acquired inside the FOV and keep
+        -- that target until it leaves/dead. No aim key required. While not
+        -- aiming, rescan at 30 Hz so always-on lines do not re-raycast the
+        -- whole lobby every frame; the latched target's screen position is
+        -- still refreshed cheaply each frame.
+        local scanTargets = aimActive
+        if snapLines and not aimActive then
+            local now = tick()
+            if now >= snapScanNext then
+                scanTargets = true
+                snapScanNext = now + 0.033
+            end
+        end
 
-                if globals.Aimbot.Prediction then
-                    local velocity = State.Prediction:velocity(State.CurrentTarget)
-                    local dist     = (aimPosition - Camera.CFrame.Position).Magnitude
-                    aimPosition    = aimPosition + velocity * (dist / State.bulletSpeed)
+        if aimActive or snapLines then
+            if scanTargets then
+                State.AimbotRaycastCount = 0
+
+                local target, targetPart = Ctx.Combat.GetClosestPlayer(mousePos)
+
+                if aimActive and target and targetPart then
+                    local aimPosition = targetPart.Position
+
+                    if globals.Aimbot.Prediction then
+                        local velocity = State.Prediction:velocity(State.CurrentTarget)
+                        local dist     = (aimPosition - Camera.CFrame.Position).Magnitude
+                        aimPosition    = aimPosition + velocity * (dist / State.bulletSpeed)
+                    end
+
+                    local screenPos, onScreen = WorldToScreen(aimPosition)
+                    State.CurrentTargetScreenPos = onScreen and V2(screenPos.X, screenPos.Y) or nil
+
+                    Ctx.Combat.AimAt(aimPosition, mousePos)
                 end
-
-                local screenPos, onScreen = WorldToScreen(aimPosition)
+            elseif snapLines and State.CurrentTargetPart and State.CurrentTargetPart.Parent then
+                local screenPos, onScreen = WorldToScreen(State.CurrentTargetPart.Position)
                 State.CurrentTargetScreenPos = onScreen and V2(screenPos.X, screenPos.Y) or nil
-
-                Ctx.Combat.AimAt(aimPosition, mousePos)
             end
 
-            if globals.Aimbot.ShowSnapLines and target and targetPart and State.CurrentTargetScreenPos then
+            if snapLines and State.CurrentTarget and State.CurrentTargetPart and State.CurrentTargetScreenPos then
                 setrenderproperty(State.SnapLine, "From",  mousePos)
                 setrenderproperty(State.SnapLine, "To",    State.CurrentTargetScreenPos)
                 setrenderproperty(State.SnapLine, "Color", globals.Aimbot.SnapLineColor)
@@ -197,11 +223,9 @@ local function MainLoop()
                 snapVisible = false
                 setrenderproperty(State.SnapLine, "Visible", false)
             end
-        else
-            if snapVisible then
-                snapVisible = false
-                setrenderproperty(State.SnapLine, "Visible", false)
-            end
+        elseif snapVisible then
+            snapVisible = false
+            setrenderproperty(State.SnapLine, "Visible", false)
         end
 
         Ctx.Combat.RunTriggerbot(mousePos, Camera.CFrame.Position)

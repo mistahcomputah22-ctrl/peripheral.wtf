@@ -147,7 +147,6 @@ return function(Ctx)
         chDotOutline    = Drawing.new("Circle"),
         chCircle        = Drawing.new("Circle"),
         chCircleOutline = Drawing.new("Circle"),
-        visText         = Drawing.new("Text"),
         spinAngle       = 0,
         customFOVActive = false,
         fovTweenConn    = nil,
@@ -236,9 +235,9 @@ return function(Ctx)
             VisibleOnly   = true,
             Prediction    = false,
             ShowFOV       = true,
-            FOVColor      = RGB(0, 0, 255),
-            ShowSnapLines = false,
-            SnapLineColor = RGB(0, 0, 255),
+            FOVColor      = RGB(170, 85, 255),
+            ShowSnapLines = true,
+            SnapLineColor = RGB(170, 85, 255),
         },
 
         SilentAim = {
@@ -290,14 +289,13 @@ return function(Ctx)
             Size           = 8,
             Thickness      = 1.5,
             Gap            = 4,
-            Color          = RGB(0, 0, 255),
+            Color          = RGB(170, 85, 255),
             OutlineColor   = RGB(0, 0, 0),
             Outline        = true,
             Dot            = false,
             DotSize        = 2,
             Spin           = false,
             FollowMouse    = false,
-            ShowVisibility = true,
         },
 
         Hitmarker = {

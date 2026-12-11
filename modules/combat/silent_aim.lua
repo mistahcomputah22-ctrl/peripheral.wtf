@@ -23,6 +23,7 @@ return function(Ctx)
     local IsTeammate       = Ctx.ESP.IsTeammate
     local sendKillSay      = Ctx.Misc.sendKillSay
     local Combat           = Ctx.Combat
+    local getUpvalue       = (debug and debug.getupvalue) or getupvalue
 
     local MagicAim    = globals.MagicAim
     local MagicBullet = globals.MagicBullet
@@ -349,11 +350,11 @@ return function(Ctx)
         State.originalFire         = Bullets.Fire
         State.originalFireFunction = Bullets.Fire
 
-        if debug and debug.getupvalue then
+        if type(getUpvalue) == "function" then
             -- Executors differ: some return the upvalue name then value,
             -- others return the value only. Normalise both shapes.
             local function readUpvalue(fn, index)
-                local ok, a, b = pcall(debug.getupvalue, fn, index)
+                local ok, a, b = pcall(getUpvalue, fn, index)
                 if not ok then return nil, nil end
                 -- Roblox/typical executors: (name, value). Some return value
                 -- only; a few return (value, name). Detect the shape by type.
@@ -368,14 +369,13 @@ return function(Ctx)
             -- the game itself uses (getSpreadVector / getFireImpulse).
             local function findUpvalue(fn, patterns)
                 local sawName = false
-                for i = 1, 160 do
-                    local value, name = readUpvalue(fn, i)
-                    if value == nil and name == nil then break end
-                    if type(name) == "string" then
-                        sawName = true
-                        local lower = name:lower()
-                        for _, pattern in ipairs(patterns) do
-                            if type(value) == "function" and lower:find(pattern, 1, true) then
+                for _, pattern in ipairs(patterns) do
+                    for i = 1, 160 do
+                        local value, name = readUpvalue(fn, i)
+                        if value == nil and name == nil then break end
+                        if type(name) == "string" then
+                            sawName = true
+                            if type(value) == "function" and name:lower():find(pattern, 1, true) then
                                 return i, value, name
                             end
                         end
@@ -386,6 +386,12 @@ return function(Ctx)
 
             local spreadIdx, spreadFn, spreadName =
                 findUpvalue(State.originalFireFunction, { "spreadvector", "spread_vector" })
+            if type(spreadFn) ~= "function" then
+                -- Executors that don't expose upvalue names still work because
+                -- AR2 has kept these helper slots stable for years.
+                spreadFn, spreadName = readUpvalue(State.originalFireFunction, 3)
+                if type(spreadFn) == "function" then spreadIdx = 3 end
+            end
             if type(spreadFn) == "function" then
                 State.spreadUpvalIndex    = spreadIdx
                 State.spreadUpvalName     = spreadName
@@ -394,6 +400,10 @@ return function(Ctx)
 
             local recoilIdx, recoilFn, recoilName =
                 findUpvalue(State.originalFireFunction, { "fireimpulse", "recoil" })
+            if type(recoilFn) ~= "function" then
+                recoilFn, recoilName = readUpvalue(State.originalFireFunction, 6)
+                if type(recoilFn) == "function" then recoilIdx = 6 end
+            end
             if type(recoilFn) == "function" then
                 State.recoilUpvalIndex    = recoilIdx
                 State.recoilUpvalName     = recoilName
