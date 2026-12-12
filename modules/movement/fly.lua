@@ -29,6 +29,7 @@ return function(Ctx)
     local heartbeatConn
     local anchorConn
     local lastRealVelocity = ZERO
+    local nextOwnerCheck = 0
 
     local function getCharacter()
         local char = LocalPlayer.Character
@@ -68,6 +69,7 @@ return function(Ctx)
         activeHrp          = nil
         savedPlatformStand = nil
         lastRealVelocity   = ZERO
+        nextOwnerCheck     = 0
         Fly.realVelocity   = nil
     end
 
@@ -91,6 +93,20 @@ return function(Ctx)
             local magnitude = velocity.Magnitude
             if magnitude > NETWORK_VELOCITY_CAP then
                 hrp.AssemblyLinearVelocity = velocity * (NETWORK_VELOCITY_CAP / magnitude)
+            end
+
+            -- If the server revoked ownership the client's velocity stops
+            -- replicating and the character snaps back. Reclaim it while
+            -- flying; harmless if the executor cannot change ownership.
+            local now = tick()
+            if now >= nextOwnerCheck then
+                nextOwnerCheck = now + 0.5
+                if hrp.Anchored then
+                    pcall(function() hrp.Anchored = false end)
+                end
+                if hrp:GetNetworkOwner() ~= LocalPlayer then
+                    pcall(function() hrp:SetNetworkOwner(LocalPlayer) end)
+                end
             end
         end)
 
