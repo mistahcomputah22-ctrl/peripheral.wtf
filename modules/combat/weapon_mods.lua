@@ -282,27 +282,36 @@ return function(Ctx)
         end
 
         -- Executors that do not expose upvalue names: identify the processor
-        -- by the constants it uses.
+        -- by the constants it uses. Prefer the function that handles both the
+        -- queued mouse delta and Pitch; keep a weaker candidate as fallback.
         if type(debug.getconstants) == "function" then
+            local fallbackIndex, fallbackValue
             for i = 1, 80 do
                 local value = readUpvalue(step, i)
                 if value == nil then break end
                 if type(value) == "function" then
                     local okc, consts = pcall(debug.getconstants, value)
                     if okc and type(consts) == "table" then
-                        local hasPitch = false
+                        local hasQueued, hasPitch = false, false
                         for _, constant in ipairs(consts) do
-                            if type(constant) == "string"
-                                and (constant:find("QueuedMouseDelta", 1, true)
-                                    or constant:find("Pitch", 1, true)) then
-                                hasPitch = true
-                                break
+                            if type(constant) == "string" then
+                                if constant:find("QueuedMouseDelta", 1, true) then
+                                    hasQueued = true
+                                elseif constant:find("Pitch", 1, true) then
+                                    hasPitch = true
+                                end
                             end
                         end
-                        if hasPitch then return step, i, value end
+                        if hasQueued and hasPitch then
+                            return step, i, value
+                        end
+                        if not fallbackIndex and (hasQueued or hasPitch) then
+                            fallbackIndex, fallbackValue = i, value
+                        end
                     end
                 end
             end
+            if fallbackIndex then return step, fallbackIndex, fallbackValue end
         end
 
         return nil
