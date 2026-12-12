@@ -1,8 +1,8 @@
 -- peripheral.wtf loader
 -- Usage (in your executor):
---   loadstring(game:HttpGet("https://raw.githubusercontent.com/mistahcomputah22-ctrl/peripheral.wtf/main/loader.lua"))()
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/mistahcomputah22-ctrl/peripheral.wtf/refs/heads/main/loader.lua"))()
 
-local BASE_URL = "https://raw.githubusercontent.com/mistahcomputah22-ctrl/peripheral.wtf/main/"
+local BASE_URL = "https://raw.githubusercontent.com/mistahcomputah22-ctrl/peripheral.wtf/refs/heads/main/"
 local DIR = "peripheral.wtf/"
 
 -- raw.githubusercontent.com caches main for a few minutes. A per-session
