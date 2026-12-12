@@ -241,10 +241,15 @@ return function(Ctx)
 
     local function findRotationData(fn)
         if type(fn) ~= "function" then return nil end
+
+        -- Prefer a non-array table that already has numeric Pitch/Yaw fields.
+        -- Some builds initialise those lazily, so remember the first plain
+        -- table upvalue as a fallback (ARS.RED reads upvalue 1 directly).
+        local firstTable
         for i = 1, 24 do
             local value, name = readUpvalue(fn, i)
             if value == nil and name == nil then break end
-            if type(value) == "table" then
+            if type(value) == "table" and #value == 0 then
                 local hasRecoilField = false
                 for key, item in next, value do
                     if type(item) == "number" and isRecoilField(key) then
@@ -253,9 +258,10 @@ return function(Ctx)
                     end
                 end
                 if hasRecoilField then return value end
+                if not firstTable then firstTable = value end
             end
         end
-        return nil
+        return firstTable
     end
 
     local function findCameraRecoil()
