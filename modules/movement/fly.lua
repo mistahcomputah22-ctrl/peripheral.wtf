@@ -104,7 +104,8 @@ return function(Ctx)
                 if hrp.Anchored then
                     pcall(function() hrp.Anchored = false end)
                 end
-                if hrp:GetNetworkOwner() ~= LocalPlayer then
+                local okOwner, owner = pcall(function() return hrp:GetNetworkOwner() end)
+                if not okOwner or owner ~= LocalPlayer then
                     pcall(function() hrp:SetNetworkOwner(LocalPlayer) end)
                 end
             end

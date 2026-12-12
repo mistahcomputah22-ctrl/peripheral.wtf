@@ -474,7 +474,24 @@ return function(Ctx)
         return true
     end
 
+    local function applyFireNoRecoil(percent)
+        if not State.originalFireFunction then return false end
+        local index, original = resolveRecoilUpvalue()
+        if type(index) ~= "number" or type(original) ~= "function" then return false end
+
+        if percent == 0 then
+            pcall(setUpvalue, State.originalFireFunction, index, original)
+            return true
+        end
+
+        noRecoilWrapper = buildNoRecoilWrapper(original)
+        if not noRecoilWrapper then return false end
+        pcall(setUpvalue, State.originalFireFunction, index, noRecoilWrapper)
+        return true
+    end
+
     -- value: 0-100 (0 = stock recoil, 50 = half recoil, 95 = 5% left).
+    local retryToken = 0
     local function applyNoRecoil(value)
         local percent = tonumber(value)
         if percent == nil then
@@ -483,29 +500,35 @@ return function(Ctx)
         percent = math.clamp(percent, 0, 100)
         State.noRecoilStrength = percent / 100
 
+        -- Supersede any older retry loop.
+        retryToken += 1
+
         -- Camera recoil is the real one; it does not depend on Bullets.Fire
         -- being resolved, so hook it first and independently.
         local cameraHooked = applyCameraNoRecoil(percent)
-
-        local fireHooked = false
-        if State.originalFireFunction then
-            local index, original = resolveRecoilUpvalue()
-            if type(index) == "number" and type(original) == "function" then
-                fireHooked = true
-                if percent == 0 then
-                    pcall(setUpvalue, State.originalFireFunction, index, original)
-                else
-                    noRecoilWrapper = buildNoRecoilWrapper(original)
-                    if noRecoilWrapper then
-                        pcall(setUpvalue, State.originalFireFunction, index, noRecoilWrapper)
-                    end
-                end
-            end
-        end
+        local fireHooked   = applyFireNoRecoil(percent)
 
         if not cameraHooked and not fireHooked and not State.noRecoilWarned then
             State.noRecoilWarned = true
             warn("[peripheral.wtf] No Recoil: could not locate AR2 recoil processor")
+        end
+
+        -- Config load applies the slider before the Character camera exists,
+        -- and Bullets.Fire may not be resolved yet on first join. Keep trying
+        -- for a minute instead of silently staying off.
+        if percent > 0 and not (cameraHooked and fireHooked) then
+            local token = retryToken
+            task.spawn(function()
+                for _ = 1, 120 do
+                    task.wait(0.5)
+                    if token ~= retryToken then return end
+                    if (State.noRecoilStrength or 0) <= 0 then return end
+                    local percentNow = State.noRecoilStrength * 100
+                    local cam  = applyCameraNoRecoil(percentNow)
+                    local fire = applyFireNoRecoil(percentNow)
+                    if cam and fire then return end
+                end
+            end)
         end
     end
 
