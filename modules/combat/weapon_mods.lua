@@ -5,6 +5,7 @@ return function(Ctx)
     local Services          = Ctx.Services
     local ReplicatedStorage = Services.ReplicatedStorage
     local LocalPlayer       = Services.LocalPlayer
+    local RunService        = Services.RunService
     local V2                = Ctx.Math.V2
     local Constants         = Ctx.Constants
     local State             = Ctx.State
@@ -228,11 +229,13 @@ return function(Ctx)
         end
     end
 
-    -- Newer AR2 builds apply camera recoil inside CharacterCamera.Step via a
+    -- Newer AR2 builds apply visible recoil inside CharacterCamera.Step via a
     -- firearmRecoilProcess upvalue that mutates a shared rotation table
     -- (Pitch/Yaw). Scaling getFireImpulse only changes the weapon animation,
-    -- which is why the old hook looked like it did nothing. Find that
-    -- processor and roll its rotation delta back by the requested percent.
+    -- which is why the old hook looked like it did nothing. ARS.RED's proven
+    -- fix is to measure the Pitch delta this processor writes and queue the
+    -- opposite mouse movement for the next frame; fall back to scaling the
+    -- table when mousemoverel is unavailable.
     local function isRecoilField(key)
         if type(key) ~= "string" then return false end
         local lower = key:lower()
@@ -242,26 +245,24 @@ return function(Ctx)
     local function findRotationData(fn)
         if type(fn) ~= "function" then return nil end
 
-        -- Prefer a non-array table that already has numeric Pitch/Yaw fields.
-        -- Some builds initialise those lazily, so remember the first plain
-        -- table upvalue as a fallback (ARS.RED reads upvalue 1 directly).
-        local firstTable
-        for i = 1, 24 do
+        -- ARS.RED reads upvalue 1 of firearmRecoilProcess directly and its
+        -- recoil control depends on it, so trust the same slot first. Fall
+        -- back to any table upvalue that already carries Pitch/Yaw numbers.
+        local first = readUpvalue(fn, 1)
+        if type(first) == "table" then return first end
+
+        for i = 2, 24 do
             local value, name = readUpvalue(fn, i)
             if value == nil and name == nil then break end
-            if type(value) == "table" and #value == 0 then
-                local hasRecoilField = false
+            if type(value) == "table" then
                 for key, item in next, value do
                     if type(item) == "number" and isRecoilField(key) then
-                        hasRecoilField = true
-                        break
+                        return value
                     end
                 end
-                if hasRecoilField then return value end
-                if not firstTable then firstTable = value end
             end
         end
-        return firstTable
+        return nil
     end
 
     local function findCameraRecoil()
@@ -272,13 +273,28 @@ return function(Ctx)
         if not ok2 or not camera or type(camera.Step) ~= "function" then return nil end
         local step = camera.Step
 
+        local candidateIndex, candidateValue
         for i = 1, 80 do
             local value, name = readUpvalue(step, i)
             if value == nil and name == nil then break end
-            if type(value) == "function" and type(name) == "string"
-                and name:lower():find("recoil", 1, true) then
-                return step, i, value
+            if type(value) == "function" and type(name) == "string" then
+                if value == State.cameraRecoilWrapper
+                    and type(State.originalCameraRecoil) == "function" then
+                    return step, i, State.originalCameraRecoil, camera
+                end
+                if value ~= State.cameraRecoilWrapper then
+                    local lower = name:lower()
+                    if lower:find("firearmrecoil", 1, true) then
+                        return step, i, value, camera
+                    end
+                    if not candidateIndex and lower:find("recoil", 1, true) then
+                        candidateIndex, candidateValue = i, value
+                    end
+                end
             end
+        end
+        if candidateIndex then
+            return step, candidateIndex, candidateValue, camera
         end
 
         -- Executors that do not expose upvalue names: identify the processor
@@ -289,7 +305,7 @@ return function(Ctx)
             for i = 1, 80 do
                 local value = readUpvalue(step, i)
                 if value == nil then break end
-                if type(value) == "function" then
+                if type(value) == "function" and value ~= State.cameraRecoilWrapper then
                     local okc, consts = pcall(debug.getconstants, value)
                     if okc and type(consts) == "table" then
                         local hasQueued, hasPitch = false, false
@@ -303,7 +319,7 @@ return function(Ctx)
                             end
                         end
                         if hasQueued and hasPitch then
-                            return step, i, value
+                            return step, i, value, camera
                         end
                         if not fallbackIndex and (hasQueued or hasPitch) then
                             fallbackIndex, fallbackValue = i, value
@@ -311,32 +327,106 @@ return function(Ctx)
                     end
                 end
             end
-            if fallbackIndex then return step, fallbackIndex, fallbackValue end
+            if fallbackIndex then return step, fallbackIndex, fallbackValue, camera end
         end
 
         return nil
     end
 
+    local function resolveLiveCamera()
+        local ok, Cameras = pcall(require, ReplicatedStorage.Client.Libraries.Cameras)
+        if not ok or not Cameras then return nil, nil end
+        local ok2, camera = pcall(function() return Cameras:GetCamera("Character") end)
+        if not ok2 or not camera or type(camera.Step) ~= "function" then return nil, nil end
+        return camera, camera.Step
+    end
+
+    local recoilQueue = 0
+    local lastRecoilAt = 0
+
+    local function getMouseSensitivity()
+        local ok, value = pcall(function()
+            return UserSettings().GameSettings.MouseSensitivity
+        end)
+        if ok and type(value) == "number" and value > 0 then return value end
+        return nil
+    end
+
+    local function getZoomMultiplier()
+        local camera = State.cameraInstance
+        if not camera then return 1 end
+        local ok, fov = pcall(function() return camera.Instance.FieldOfView end)
+        if not ok or type(fov) ~= "number" then return 1 end
+        return math.clamp(math.tan(math.rad(fov)) / 2.7474774194546216, 0.2, 1)
+    end
+
+    -- One pixel of Roblox mouse movement is 0.2 degrees; undo the requested
+    -- rotation after accounting for sensitivity and aimed zoom.
+    local function pushMouseRecoil(y)
+        if type(mousemoverel) ~= "function" then return false end
+        local sensitivity = getMouseSensitivity()
+        if not sensitivity then return false end
+        local pixels = (y / math.rad(0.2)) / getZoomMultiplier()
+        pcall(mousemoverel, 0, -pixels / sensitivity)
+        return true
+    end
+
+    local function ensureRecoilRenderStep()
+        if Ctx.Combat.recoilRenderConn then return true end
+        if type(mousemoverel) ~= "function" or not getMouseSensitivity() then
+            return false
+        end
+        Ctx.Combat.recoilRenderConn = RunService.RenderStepped:Connect(function()
+            if recoilQueue == 0 then return end
+            if tick() - lastRecoilAt > 0.35 then
+                recoilQueue = 0
+                return
+            end
+            local step = recoilQueue
+            recoilQueue = 0
+            pushMouseRecoil(step)
+        end)
+        return true
+    end
+
     local function buildCameraRecoilWrapper(original, rotationData)
         if type(original) ~= "function" or type(rotationData) ~= "table" then return nil end
+        local useMouse = ensureRecoilRenderStep()
 
         return function(...)
-            local keep = 1 - (State.noRecoilStrength or 0)
-            if keep >= 1 then return original(...) end
+            local strength = State.noRecoilStrength or 0
+            if strength <= 0 then return original(...) end
 
-            local before = {}
-            for key, value in next, rotationData do
-                if type(value) == "number" and isRecoilField(key) then
-                    before[key] = value
+            local pitchKey = State.cameraPitchKey
+            local oldPitch = pitchKey and rotationData[pitchKey]
+            if type(oldPitch) ~= "number" then
+                pitchKey = nil
+                for key, value in next, rotationData do
+                    if type(value) == "number" and isRecoilField(key) then
+                        pitchKey = key
+                        break
+                    end
                 end
+                if not pitchKey then pitchKey = "Pitch" end
+                State.cameraPitchKey = pitchKey
+                oldPitch = rotationData[pitchKey]
             end
 
             local result = table.pack(original(...))
 
-            for key, old in next, before do
-                local new = rotationData[key]
-                if type(new) == "number" then
-                    rotationData[key] = old + (new - old) * keep
+            -- firearmRecoilProcess moves the camera pitch upward; feed the
+            -- percentage of that delta back down through the mouse before
+            -- the camera steps on the next frame (same as ARS.RED).
+            local newPitch = rotationData[pitchKey]
+            if type(oldPitch) == "number" and type(newPitch) == "number" then
+                local delta = oldPitch - newPitch
+                if delta ~= 0 then
+                    if useMouse then
+                        recoilQueue += -math.abs(delta * strength)
+                        lastRecoilAt = tick()
+                    else
+                        rotationData[pitchKey] = oldPitch + (newPitch - oldPitch) * (1 - strength)
+                    end
                 end
             end
 
@@ -345,21 +435,32 @@ return function(Ctx)
     end
 
     local function applyCameraNoRecoil(percent)
-        local step, index, original = State.cameraStep,
-            State.cameraRecoilUpvalIndex, State.originalCameraRecoil
+        local camera, liveStep = resolveLiveCamera()
+        local step = State.cameraStep
+        local index = State.cameraRecoilUpvalIndex
+        local original = State.originalCameraRecoil
 
-        if not (type(step) == "function" and type(index) == "number"
-            and type(original) == "function") then
-            step, index, original = findCameraRecoil()
-            if not step then return false end
+        local valid = type(step) == "function" and type(index) == "number"
+            and type(original) == "function"
+
+        -- The Character camera is rebuilt on respawn in some AR2 builds, so
+        -- re-resolve when the live Step no longer matches the cached one.
+        if not valid or (liveStep and liveStep ~= step) then
+            local foundStep, foundIndex, foundOriginal, foundCamera = findCameraRecoil()
+            if not foundStep then return false end
+            step, index, original = foundStep, foundIndex, foundOriginal
+            camera = foundCamera
             State.cameraStep              = step
             State.cameraRecoilUpvalIndex  = index
             State.originalCameraRecoil    = original
             State.cameraRotationData      = findRotationData(original)
             State.cameraRecoilWrapper     = nil
+            State.cameraPitchKey          = nil
         end
+        State.cameraInstance = camera or State.cameraInstance
 
         if percent <= 0 then
+            recoilQueue = 0
             pcall(setUpvalue, step, index, original)
             return true
         end

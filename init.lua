@@ -284,6 +284,7 @@ local function Cleanup()
     if State._muzzleDescConn                then State._muzzleDescConn:Disconnect() end
     if State.fovTweenConn                   then State.fovTweenConn:Disconnect() end
     if Ctx.Combat.velTrackerConn            then Ctx.Combat.velTrackerConn:Disconnect() end
+    if Ctx.Combat.recoilRenderConn          then Ctx.Combat.recoilRenderConn:Disconnect() end
 
     local char = LocalPlayer.Character
     if char then
