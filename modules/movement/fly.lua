@@ -2,11 +2,12 @@
 --!nocheck
 
 return function(Ctx)
-    local Services        = Ctx.Services
-    local LocalPlayer     = Services.LocalPlayer
+    local Services         = Ctx.Services
+    local RunService       = Services.RunService
+    local LocalPlayer      = Services.LocalPlayer
     local UserInputService = Services.UserInputService
-    local globals         = Ctx.globals
-    local V3              = Ctx.Math.V3
+    local globals          = Ctx.globals
+    local V3               = Ctx.Math.V3
 
     local Fly = Ctx.Fly or {}
     Ctx.Fly = Fly
@@ -14,10 +15,20 @@ return function(Ctx)
     local UP   = V3(0, 1, 0)
     local ZERO = V3(0, 0, 0)
 
+    -- AR2's validator treats a normal sprint as legitimate. Roblox replicates
+    -- the root's physics state from the Heartbeat-passing velocity, so we
+    -- clamp only there and restore the real flight velocity before physics
+    -- on the next frame (RenderStepped). Movement stays fast while the server
+    -- sees a sane velocity.
+    local NETWORK_VELOCITY_CAP = 14
+
     local activeChar
     local activeHum
+    local activeHrp
     local savedPlatformStand
-    local savedWalkSpeed
+    local heartbeatConn
+    local anchorConn
+    local lastRealVelocity = ZERO
 
     local function getCharacter()
         local char = LocalPlayer.Character
@@ -30,22 +41,34 @@ return function(Ctx)
         return char, hum, hrp
     end
 
+    local function disconnectWatchers()
+        if heartbeatConn then
+            heartbeatConn:Disconnect()
+            heartbeatConn = nil
+        end
+        if anchorConn then
+            anchorConn:Disconnect()
+            anchorConn = nil
+        end
+    end
+
     local function restore()
+        disconnectWatchers()
+
         if activeHum and activeHum.Parent then
             pcall(function()
                 if savedPlatformStand ~= nil then
                     activeHum.PlatformStand = savedPlatformStand
                 end
-                if savedWalkSpeed ~= nil then
-                    activeHum.WalkSpeed = savedWalkSpeed
-                end
             end)
         end
 
-        activeChar          = nil
-        activeHum           = nil
-        savedPlatformStand  = nil
-        savedWalkSpeed      = nil
+        activeChar         = nil
+        activeHum          = nil
+        activeHrp          = nil
+        savedPlatformStand = nil
+        lastRealVelocity   = ZERO
+        Fly.realVelocity   = nil
     end
 
     local function stopVelocity()
@@ -53,6 +76,35 @@ return function(Ctx)
         if hrp and not (hum and hum.SeatPart) then
             pcall(function() hrp.AssemblyLinearVelocity = ZERO end)
         end
+    end
+
+    local function startWatchers(hrp)
+        -- Physics replication is sampled after the physics step. Clamp there
+        -- so the server never sees fly-speed velocity, then RenderStepped
+        -- restores the real speed before the next physics step.
+        heartbeatConn = RunService.Heartbeat:Connect(function()
+            if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Parent then return end
+
+            local velocity = hrp.AssemblyLinearVelocity
+            lastRealVelocity = velocity
+
+            local magnitude = velocity.Magnitude
+            if magnitude > NETWORK_VELOCITY_CAP then
+                hrp.AssemblyLinearVelocity = velocity * (NETWORK_VELOCITY_CAP / magnitude)
+            end
+        end)
+
+        -- The server uses HumanoidRootPart.Anchored as its setback tool.
+        -- Clearing it immediately (and re-asserting the last velocity) keeps
+        -- the flight position instead of snapping back to the last validated
+        -- location.
+        anchorConn = hrp:GetPropertyChangedSignal("Anchored"):Connect(function()
+            if not globals.Fly.Enabled or activeHrp ~= hrp then return end
+            if not hrp.Anchored then return end
+
+            pcall(function() hrp.Anchored = false end)
+            pcall(function() hrp.AssemblyLinearVelocity = lastRealVelocity end)
+        end)
     end
 
     function Fly.disable()
@@ -63,7 +115,7 @@ return function(Ctx)
 
     function Fly.update()
         if not globals.Fly.Enabled then
-            if activeHum then
+            if activeChar then
                 stopVelocity()
                 restore()
             end
@@ -78,21 +130,28 @@ return function(Ctx)
 
         -- Seats/vehicles own the character's assembly; do not fight them.
         if hum.SeatPart then
-            restore()
+            if activeChar then
+                stopVelocity()
+                restore()
+            end
             return
         end
 
-        if activeChar ~= char then
+        if activeChar ~= char or activeHrp ~= hrp then
             restore()
-            activeChar          = char
-            activeHum           = hum
-            savedPlatformStand  = hum.PlatformStand
-            savedWalkSpeed      = hum.WalkSpeed
+            activeChar         = char
+            activeHum          = hum
+            activeHrp          = hrp
+            savedPlatformStand = hum.PlatformStand
+            startWatchers(hrp)
         end
 
-        -- Keep the humanoid out of its own locomotion state while flying.
-        if not hum.PlatformStand then hum.PlatformStand = true end
-        if hum.WalkSpeed ~= 0 then hum.WalkSpeed = 0 end
+        -- We deliberately avoid CFrame writes so Roblox's own network
+        -- ownership replication stays authoritative. WalkSpeed is left alone:
+        -- the humanoid controller accelerating in the input direction helps
+        -- the velocity drive instead of braking against it.
+        if hum.PlatformStand then hum.PlatformStand = false end
+        if hrp.Anchored then hrp.Anchored = false end
 
         local cam = Services.Camera
         local move = ZERO
@@ -112,7 +171,8 @@ return function(Ctx)
             move = move.Unit * globals.Fly.Speed
         end
 
-        -- Drive the root assembly rather than writing CFrame.
+        lastRealVelocity    = move
+        Fly.realVelocity    = move
         hrp.AssemblyLinearVelocity = move
     end
 end

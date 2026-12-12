@@ -228,10 +228,138 @@ return function(Ctx)
         end
     end
 
+    -- Newer AR2 builds apply camera recoil inside CharacterCamera.Step via a
+    -- firearmRecoilProcess upvalue that mutates a shared rotation table
+    -- (Pitch/Yaw). Scaling getFireImpulse only changes the weapon animation,
+    -- which is why the old hook looked like it did nothing. Find that
+    -- processor and roll its rotation delta back by the requested percent.
+    local function isRecoilField(key)
+        if type(key) ~= "string" then return false end
+        local lower = key:lower()
+        return lower:find("pitch", 1, true) ~= nil or lower:find("yaw", 1, true) ~= nil
+    end
+
+    local function findRotationData(fn)
+        if type(fn) ~= "function" then return nil end
+        for i = 1, 24 do
+            local value, name = readUpvalue(fn, i)
+            if value == nil and name == nil then break end
+            if type(value) == "table" then
+                local hasRecoilField = false
+                for key, item in next, value do
+                    if type(item) == "number" and isRecoilField(key) then
+                        hasRecoilField = true
+                        break
+                    end
+                end
+                if hasRecoilField then return value end
+            end
+        end
+        return nil
+    end
+
+    local function findCameraRecoil()
+        local ok, Cameras = pcall(require, ReplicatedStorage.Client.Libraries.Cameras)
+        if not ok or not Cameras then return nil end
+
+        local ok2, camera = pcall(function() return Cameras:GetCamera("Character") end)
+        if not ok2 or not camera or type(camera.Step) ~= "function" then return nil end
+        local step = camera.Step
+
+        for i = 1, 80 do
+            local value, name = readUpvalue(step, i)
+            if value == nil and name == nil then break end
+            if type(value) == "function" and type(name) == "string"
+                and name:lower():find("recoil", 1, true) then
+                return step, i, value
+            end
+        end
+
+        -- Executors that do not expose upvalue names: identify the processor
+        -- by the constants it uses.
+        if type(debug.getconstants) == "function" then
+            for i = 1, 80 do
+                local value = readUpvalue(step, i)
+                if value == nil then break end
+                if type(value) == "function" then
+                    local okc, consts = pcall(debug.getconstants, value)
+                    if okc and type(consts) == "table" then
+                        local hasPitch = false
+                        for _, constant in ipairs(consts) do
+                            if type(constant) == "string"
+                                and (constant:find("QueuedMouseDelta", 1, true)
+                                    or constant:find("Pitch", 1, true)) then
+                                hasPitch = true
+                                break
+                            end
+                        end
+                        if hasPitch then return step, i, value end
+                    end
+                end
+            end
+        end
+
+        return nil
+    end
+
+    local function buildCameraRecoilWrapper(original, rotationData)
+        if type(original) ~= "function" or type(rotationData) ~= "table" then return nil end
+
+        return function(...)
+            local keep = 1 - (State.noRecoilStrength or 0)
+            if keep >= 1 then return original(...) end
+
+            local before = {}
+            for key, value in next, rotationData do
+                if type(value) == "number" and isRecoilField(key) then
+                    before[key] = value
+                end
+            end
+
+            local result = table.pack(original(...))
+
+            for key, old in next, before do
+                local new = rotationData[key]
+                if type(new) == "number" then
+                    rotationData[key] = old + (new - old) * keep
+                end
+            end
+
+            return table.unpack(result, 1, result.n)
+        end
+    end
+
+    local function applyCameraNoRecoil(percent)
+        local step, index, original = State.cameraStep,
+            State.cameraRecoilUpvalIndex, State.originalCameraRecoil
+
+        if not (type(step) == "function" and type(index) == "number"
+            and type(original) == "function") then
+            step, index, original = findCameraRecoil()
+            if not step then return false end
+            State.cameraStep              = step
+            State.cameraRecoilUpvalIndex  = index
+            State.originalCameraRecoil    = original
+            State.cameraRotationData      = findRotationData(original)
+            State.cameraRecoilWrapper     = nil
+        end
+
+        if percent <= 0 then
+            pcall(setUpvalue, step, index, original)
+            return true
+        end
+
+        if not State.cameraRecoilWrapper then
+            State.cameraRecoilWrapper = buildCameraRecoilWrapper(original, State.cameraRotationData)
+        end
+        if not State.cameraRecoilWrapper then return false end
+
+        pcall(setUpvalue, step, index, State.cameraRecoilWrapper)
+        return true
+    end
+
     -- value: 0-100 (0 = stock recoil, 50 = half recoil, 95 = 5% left).
     local function applyNoRecoil(value)
-        if not State.originalFireFunction then return end
-
         local percent = tonumber(value)
         if percent == nil then
             percent = value and 100 or 0
@@ -239,22 +367,29 @@ return function(Ctx)
         percent = math.clamp(percent, 0, 100)
         State.noRecoilStrength = percent / 100
 
-        local index, original = resolveRecoilUpvalue()
-        if type(index) ~= "number" or type(original) ~= "function" then
-            if not State.noRecoilWarned then
-                State.noRecoilWarned = true
-                warn("[peripheral.wtf] No Recoil: could not locate AR2 getFireImpulse")
+        -- Camera recoil is the real one; it does not depend on Bullets.Fire
+        -- being resolved, so hook it first and independently.
+        local cameraHooked = applyCameraNoRecoil(percent)
+
+        local fireHooked = false
+        if State.originalFireFunction then
+            local index, original = resolveRecoilUpvalue()
+            if type(index) == "number" and type(original) == "function" then
+                fireHooked = true
+                if percent == 0 then
+                    pcall(setUpvalue, State.originalFireFunction, index, original)
+                else
+                    noRecoilWrapper = buildNoRecoilWrapper(original)
+                    if noRecoilWrapper then
+                        pcall(setUpvalue, State.originalFireFunction, index, noRecoilWrapper)
+                    end
+                end
             end
-            return
         end
 
-        if percent == 0 then
-            pcall(setUpvalue, State.originalFireFunction, index, original)
-        else
-            noRecoilWrapper = buildNoRecoilWrapper(original)
-            if noRecoilWrapper then
-                pcall(setUpvalue, State.originalFireFunction, index, noRecoilWrapper)
-            end
+        if not cameraHooked and not fireHooked and not State.noRecoilWarned then
+            State.noRecoilWarned = true
+            warn("[peripheral.wtf] No Recoil: could not locate AR2 recoil processor")
         end
     end
 

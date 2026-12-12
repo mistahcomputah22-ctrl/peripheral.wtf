@@ -73,6 +73,8 @@ return function(Ctx)
         CrashBanPackets = {
             'Zombie Pushback Force Request',
             'Movestate Sync Request',
+            'Update Character Position',
+            'Request Physics State Sync',
             'Map Icon History Sync',
             'Playerlist Staff Icon Get',
             'Inventory Sync Request',
