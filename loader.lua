@@ -30,6 +30,7 @@ local FILES = {
     "modules/combat/weapon_mods.lua",
     "modules/combat/aimbot.lua",
     "modules/diagnostics.lua",
+    "modules/scanner.lua",
     "ui/library.lua",
     "ui/setup.lua",
 }

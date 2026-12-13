@@ -91,6 +91,7 @@ local MODULES = {
     "modules/combat/weapon_mods.lua",
     "modules/combat/aimbot.lua",
     "modules/diagnostics.lua",
+    "modules/scanner.lua",
     "ui/setup.lua",
 }
 
