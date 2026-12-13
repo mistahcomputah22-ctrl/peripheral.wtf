@@ -166,8 +166,21 @@ return function(Ctx)
     local function functionName(fn)
         if type(fn) ~= "function" or type(getinfo) ~= "function" then return nil end
         local ok, info = pcall(getinfo, fn)
-        if ok and type(info) == "table" and type(info.name) == "string" and info.name ~= "" then
-            return info.name
+        if ok then
+            if type(info) == "table" and type(info.name) == "string" and info.name ~= "" then
+                return info.name
+            elseif type(info) == "string" and info ~= "" then
+                return info
+            end
+        end
+        -- Some executors expose Lua 5.1-style getinfo(fn, "n").
+        local ok2, info2 = pcall(getinfo, fn, "n")
+        if ok2 then
+            if type(info2) == "string" and info2 ~= "" then return info2 end
+            if type(info2) == "table" and type(info2.name) == "string"
+                and info2.name ~= "" then
+                return info2.name
+            end
         end
         return nil
     end
@@ -556,6 +569,9 @@ return function(Ctx)
             return true
         end
 
+        if not State.cameraRotationData then
+            State.cameraRotationData = findRotationData(original)
+        end
         if not State.cameraRecoilWrapper then
             State.cameraRecoilWrapper = buildCameraRecoilWrapper(original, State.cameraRotationData)
         end
@@ -643,6 +659,23 @@ return function(Ctx)
                 end
             end)
         end
+    end
+
+    -- The Character camera can be rebuilt on respawn and another script can
+    -- overwrite the upvalue. Re-assert the hook once a second while enabled.
+    if not State.noRecoilWatchdog then
+        State.noRecoilWatchdog = true
+        task.spawn(function()
+            while State.noRecoilWatchdog do
+                task.wait(1)
+                local strength = State.noRecoilStrength or 0
+                if strength > 0 then
+                    if applyCameraNoRecoil(strength * 100) then
+                        clearFireNoRecoil()
+                    end
+                end
+            end
+        end)
     end
 
     local noSpreadWrapper

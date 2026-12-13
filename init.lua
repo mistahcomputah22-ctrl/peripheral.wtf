@@ -329,6 +329,7 @@ local function Cleanup()
     State.CurrentTarget          = nil
     State.CurrentTargetPart      = nil
     State.CurrentTargetScreenPos = nil
+    State.noRecoilWatchdog       = false
 
     Ctx.Combat.applyNoMuzzleFlash(false)
     Ctx.Combat.applyNoRecoil(0)
