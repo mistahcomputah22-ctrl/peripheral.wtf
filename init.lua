@@ -90,6 +90,7 @@ local MODULES = {
     "modules/combat/silent_aim.lua",
     "modules/combat/weapon_mods.lua",
     "modules/combat/aimbot.lua",
+    "modules/diagnostics.lua",
     "ui/setup.lua",
 }
 
@@ -244,7 +245,6 @@ local function MainLoop()
 end
 
 local function Cleanup()
-    if Ctx.UI.SaveAutosave then pcall(Ctx.UI.SaveAutosave) end
     if Ctx.Fly and Ctx.Fly.disable then pcall(Ctx.Fly.disable) end
 
     State.Prediction:setEnabled(false)

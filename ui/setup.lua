@@ -14,8 +14,6 @@ return function(Ctx)
     local Combat            = Ctx.Combat
     local Misc              = Ctx.Misc
 
-    local AUTOSAVE_NAME = "autosave"
-
     local MATERIALS = {
         "Plastic", "SmoothPlastic", "Neon", "Metal", "DiamondPlate",
         "Foil", "Fabric", "ForceField", "Wood", "Marble",
@@ -37,95 +35,8 @@ return function(Ctx)
         return ok2 and code or Enum.UserInputType.MouseButton2
     end
 
-    -- Lightweight autosave: compare a compact signature of the live flags
-    -- and only rewrite the (small) config file when something changed.
-    local function flagSignature()
-        local parts = {}
-        for flag, value in next, Library.flags or {} do
-            local kind = typeof(value)
-            if kind == "boolean" then
-                parts[#parts + 1] = flag .. ":" .. (value and "1" or "0")
-            elseif kind == "number" then
-                parts[#parts + 1] = flag .. ":" .. tostring(value)
-            elseif kind == "string" then
-                parts[#parts + 1] = flag .. ":" .. value
-            elseif kind == "Color3" then
-                parts[#parts + 1] = string.format(
-                    "%s:%d,%d,%d", flag,
-                    math.floor(value.R * 255 + 0.5),
-                    math.floor(value.G * 255 + 0.5),
-                    math.floor(value.B * 255 + 0.5)
-                )
-            end
-        end
-        -- Bind keys live on the option, not in Library.flags, so add them
-        -- explicitly or a rebind alone would never trigger a save.
-        for flag, option in next, Library.options or {} do
-            if option.type == "bind" then
-                parts[#parts + 1] = "bind:" .. flag .. ":" .. tostring(option.key)
-            end
-        end
-        table.sort(parts)
-        return table.concat(parts, "|")
-    end
-
-    local function saveAutosave()
-        if State.autosaveLoading then return end
-        if type(writefile) ~= "function" then return end
-        if type(isfolder) == "function" and type(makefolder) == "function"
-            and not isfolder(Library.foldername) then
-            pcall(makefolder, Library.foldername)
-        end
-        pcall(function() Library:SaveConfig(AUTOSAVE_NAME) end)
-    end
-    Ctx.UI.SaveAutosave = saveAutosave
-
     local syncBindings
     local applyCombatPalette
-
-    local function configExists(name)
-        local ok, configs = pcall(function() return Library:GetConfigs() end)
-        if not ok or type(configs) ~= "table" then return false end
-        for _, value in ipairs(configs) do
-            if value == name then return true end
-        end
-        return false
-    end
-
-    local function loadAutosave()
-        if not configExists(AUTOSAVE_NAME) then return end
-        State.autosaveLoading = true
-        pcall(function() Library:LoadConfig(AUTOSAVE_NAME) end)
-        syncBindings()
-        task.delay(0.5, applyCombatPalette)
-        task.delay(1, function()
-            State.autosaveLoading = false
-            syncBindings()
-        end)
-    end
-
-    local function startAutosave()
-        if State.autosaveStarted then return end
-        if type(writefile) ~= "function" then return end
-        State.autosaveStarted = true
-
-        task.spawn(function()
-            task.wait(2)
-            local last = flagSignature()
-            while getgenv().library == Library and getgenv().CheatLoaded do
-                task.wait(2)
-                local current = flagSignature()
-                if current == last then
-                    -- nothing changed since the last save
-                elseif State.autosaveEnabled then
-                    last = current
-                    saveAutosave()
-                else
-                    last = current
-                end
-            end
-        end)
-    end
 
     local function flipOption(flag)
         local option = Library.options[flag]
@@ -194,7 +105,12 @@ return function(Ctx)
             BackgroundColor3 = Color3.fromRGB(20, 20, 20),
             BorderSizePixel = 0,
             Active = true,
+            ClipsDescendants = true,
             Parent = gui,
+        })
+        Library:Create("UICorner", {
+            CornerRadius = UDim.new(0, 6),
+            Parent = frame,
         })
         State.WatermarkFrame = frame
 
@@ -642,33 +558,17 @@ return function(Ctx)
         end)
 
         local Cross = col1:AddSection("Crosshair")
-        local crossAdvanced = {}
-        local function refreshCrosshairAdvanced()
-            local toggle = Library.options.CrosshairCustomize
-            local show = toggle and toggle.state or false
-            for _, option in ipairs(crossAdvanced) do
-                if option.main then option.main.Visible = show end
-            end
-        end
-        local function advancedCrosshair(option)
-            crossAdvanced[#crossAdvanced + 1] = option
-            return option
-        end
-        Ctx.UI.ApplyCrosshairAdvanced = refreshCrosshairAdvanced
-
         addToggle(Cross, "CrosshairEnabled", "Crosshair", globals.Crosshair.Enabled, function(v) globals.Crosshair.Enabled = v end)
         addColor(Cross, "CrosshairColor", "Crosshair Color", globals.Crosshair.Color, function(v) globals.Crosshair.Color = v end)
-        addToggle(Cross, "CrosshairCustomize", "Customize", false, function() refreshCrosshairAdvanced() end)
-
-        advancedCrosshair(addToggle(Cross, "CrosshairDot", "Center Dot", globals.Crosshair.Dot, function(v) globals.Crosshair.Dot = v end))
-        advancedCrosshair(addToggle(Cross, "CrosshairOutline", "Outline", globals.Crosshair.Outline, function(v) globals.Crosshair.Outline = v end))
-        advancedCrosshair(addToggle(Cross, "CrosshairSpin", "Spin", globals.Crosshair.Spin, function(v) globals.Crosshair.Spin = v end))
-        advancedCrosshair(addToggle(Cross, "CrosshairFollowMouse", "Follow Mouse", globals.Crosshair.FollowMouse, function(v) globals.Crosshair.FollowMouse = v end))
-        advancedCrosshair(addList(Cross, "CrosshairStyle", "Style", { "Cross", "Circle", "Dot", "TCross" }, globals.Crosshair.Style,
-            function(v) globals.Crosshair.Style = v end))
-        advancedCrosshair(addSlider(Cross, "CrosshairSize", "Size", 2, 30, globals.Crosshair.Size, function(v) globals.Crosshair.Size = v end))
-        advancedCrosshair(addSlider(Cross, "CrosshairGap", "Gap", 0, 20, globals.Crosshair.Gap, function(v) globals.Crosshair.Gap = v end))
-        advancedCrosshair(addSlider(Cross, "CrosshairThickness", "Thickness", 1, 5, globals.Crosshair.Thickness, function(v) globals.Crosshair.Thickness = v end, 0.25))
+        addToggle(Cross, "CrosshairDot", "Center Dot", globals.Crosshair.Dot, function(v) globals.Crosshair.Dot = v end)
+        addToggle(Cross, "CrosshairOutline", "Outline", globals.Crosshair.Outline, function(v) globals.Crosshair.Outline = v end)
+        addToggle(Cross, "CrosshairSpin", "Spin", globals.Crosshair.Spin, function(v) globals.Crosshair.Spin = v end)
+        addToggle(Cross, "CrosshairFollowMouse", "Follow Mouse", globals.Crosshair.FollowMouse, function(v) globals.Crosshair.FollowMouse = v end)
+        addList(Cross, "CrosshairStyle", "Style", { "Cross", "Circle", "Dot", "TCross" }, globals.Crosshair.Style,
+            function(v) globals.Crosshair.Style = v end)
+        addSlider(Cross, "CrosshairSize", "Size", 2, 30, globals.Crosshair.Size, function(v) globals.Crosshair.Size = v end)
+        addSlider(Cross, "CrosshairGap", "Gap", 0, 20, globals.Crosshair.Gap, function(v) globals.Crosshair.Gap = v end)
+        addSlider(Cross, "CrosshairThickness", "Thickness", 1, 5, globals.Crosshair.Thickness, function(v) globals.Crosshair.Thickness = v end, 0.25)
 
         local Gun = col2:AddSection("Gun")
         addToggle(Gun, "GunEnabled", "Custom Gun Appearance", State.gunEnabled, function(v)
@@ -780,24 +680,13 @@ return function(Ctx)
             end,
         })
 
-        local Quick = col1:AddSection("Autosave")
-        addToggle(Quick, "AutoSaveEnabled", "Auto Save", State.autosaveEnabled ~= false, function(v)
-            State.autosaveEnabled = v
-            saveAutosave()
-        end)
-        Quick:AddButton({
-            flag = "AutoSaveNow", text = "Quick Save",
-            callback = function() saveAutosave() end,
-        })
-        Quick:AddButton({
-            flag = "AutoLoadNow", text = "Quick Load",
-            callback = function() loadAutosave() end,
-        })
-
         local MenuSec = col2:AddSection("Menu")
         MenuSec:AddBind({
             flag = "MenuKeybind", text = "Menu Keybind",
             key = Enum.KeyCode.End,
+            -- Mouse binds on the menu fight with aim/trigger clicks; the
+            -- picker keeps the previous key instead of accepting one.
+            nomouse = true,
             callback = function()
                 Library:Close()
             end,
@@ -810,6 +699,14 @@ return function(Ctx)
             function(v) applyAccent(v) end)
 
         local ScriptSec = col2:AddSection("Script")
+        ScriptSec:AddButton({
+            flag = "RunDiagnostics", text = "Run Diagnostics",
+            callback = function()
+                if Ctx.Diagnostics and type(Ctx.Diagnostics.run) == "function" then
+                    task.spawn(Ctx.Diagnostics.run)
+                end
+            end,
+        })
         local unloading = false
         ScriptSec:AddButton({
             flag = "UnloadScript", text = "Unload Script",
@@ -850,11 +747,7 @@ return function(Ctx)
             Library.base.Parent = LocalPlayer.PlayerGui
         end
 
-        if Ctx.UI.ApplyCrosshairAdvanced then Ctx.UI.ApplyCrosshairAdvanced() end
-
         buildWatermark()
-        loadAutosave()
-        startAutosave()
     end
 
     Ctx.UI.SetupUI = SetupUI

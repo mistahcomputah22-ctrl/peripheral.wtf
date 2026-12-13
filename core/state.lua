@@ -15,8 +15,6 @@ return function(Ctx)
         lastWatermarkString = "",
 
         watermarkEnabled = true,
-        autosaveEnabled  = true,
-        autosaveStarted  = false,
         WatermarkGui     = nil,
         WatermarkInfo    = nil,
         UpdateWatermark  = nil,

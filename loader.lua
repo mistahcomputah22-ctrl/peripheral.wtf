@@ -29,6 +29,7 @@ local FILES = {
     "modules/combat/silent_aim.lua",
     "modules/combat/weapon_mods.lua",
     "modules/combat/aimbot.lua",
+    "modules/diagnostics.lua",
     "ui/library.lua",
     "ui/setup.lua",
 }
