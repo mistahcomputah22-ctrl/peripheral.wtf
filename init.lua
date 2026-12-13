@@ -90,8 +90,6 @@ local MODULES = {
     "modules/combat/silent_aim.lua",
     "modules/combat/weapon_mods.lua",
     "modules/combat/aimbot.lua",
-    "modules/diagnostics.lua",
-    "modules/scanner.lua",
     "ui/setup.lua",
 }
 
@@ -286,6 +284,7 @@ local function Cleanup()
     if State.fovTweenConn                   then State.fovTweenConn:Disconnect() end
     if Ctx.Combat.velTrackerConn            then Ctx.Combat.velTrackerConn:Disconnect() end
     if Ctx.Combat.recoilRenderConn          then Ctx.Combat.recoilRenderConn:Disconnect() end
+    pcall(function() RunService:UnbindFromRenderStep("peripheral_no_recoil") end)
 
     local char = LocalPlayer.Character
     if char then

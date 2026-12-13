@@ -15,6 +15,7 @@ return function(Ctx)
     local Combat            = Ctx.Combat
     local getUpvalue        = (debug and debug.getupvalue) or getupvalue
     local setUpvalue        = (debug and debug.setupvalue) or setupvalue
+    local getinfo           = debug and debug.getinfo
 
     local function sendReload(id, ammoId, isInternal, magSize)
         network:Send("Character Reload Firearm Initiated", id, ammoId)
@@ -159,6 +160,18 @@ return function(Ctx)
         return a, nil
     end
 
+    -- Executors often strip upvalue names while keeping the function name
+    -- (debug.getinfo(fn).name). ARS.RED locates the recoil processor through
+    -- that metadata, so use it before falling back to constants.
+    local function functionName(fn)
+        if type(fn) ~= "function" or type(getinfo) ~= "function" then return nil end
+        local ok, info = pcall(getinfo, fn)
+        if ok and type(info) == "table" and type(info.name) == "string" and info.name ~= "" then
+            return info.name
+        end
+        return nil
+    end
+
     local function resolveRecoilUpvalue()
         local fn = State.originalFireFunction or State.originalFire
         if type(fn) ~= "function" then return nil end
@@ -242,27 +255,50 @@ return function(Ctx)
         return lower:find("pitch", 1, true) ~= nil or lower:find("yaw", 1, true) ~= nil
     end
 
+    local function hasRotationField(value)
+        if type(value) ~= "table" then return false end
+        for key, item in next, value do
+            if type(item) == "number" and isRecoilField(key) then
+                return true
+            end
+        end
+        return false
+    end
+
     local function findRotationData(fn)
         if type(fn) ~= "function" then return nil end
 
         -- ARS.RED reads upvalue 1 of firearmRecoilProcess directly and its
-        -- recoil control depends on it, so trust the same slot first. Fall
-        -- back to any table upvalue that already carries Pitch/Yaw numbers.
+        -- recoil control depends on it, so trust the same slot first. If uv1
+        -- is some other table, look for the one that already carries
+        -- Pitch/Yaw numbers before accepting it.
         local first = readUpvalue(fn, 1)
-        if type(first) == "table" then return first end
+        if hasRotationField(first) then return first end
 
         for i = 2, 24 do
             local value, name = readUpvalue(fn, i)
             if value == nil and name == nil then break end
-            if type(value) == "table" then
-                for key, item in next, value do
-                    if type(item) == "number" and isRecoilField(key) then
-                        return value
-                    end
-                end
+            if hasRotationField(value) then
+                return value
             end
         end
+
+        if type(first) == "table" then return first end
         return nil
+    end
+
+    local function unwrapCameraProcessor(fn)
+        -- A previous execution (or the menu version) may already have wrapped
+        -- the processor. Its first upvalue is the real function; walk down
+        -- until a function whose upvalue 1 is the Pitch/Yaw table shows up.
+        local current = fn
+        for _ = 1, 4 do
+            if hasRotationField(readUpvalue(current, 1)) then return current end
+            local inner = readUpvalue(current, 1)
+            if type(inner) ~= "function" then return current end
+            current = inner
+        end
+        return current
     end
 
     local function findCameraRecoil()
@@ -277,19 +313,25 @@ return function(Ctx)
         for i = 1, 80 do
             local value, name = readUpvalue(step, i)
             if value == nil and name == nil then break end
-            if type(value) == "function" and type(name) == "string" then
-                if value == State.cameraRecoilWrapper
-                    and type(State.originalCameraRecoil) == "function" then
-                    return step, i, State.originalCameraRecoil, camera
+            if value == State.cameraRecoilWrapper
+                and type(State.originalCameraRecoil) == "function" then
+                return step, i, State.originalCameraRecoil, camera
+            end
+            if type(value) == "function" and value ~= State.cameraRecoilWrapper then
+                -- Upvalue names are stripped on most mobile executors, but
+                -- debug.getinfo(fn).name still carries the declared function
+                -- name. ARS.RED finds firearmRecoilProcess exactly this way.
+                local real = unwrapCameraProcessor(value)
+                local upName = type(name) == "string" and name:lower() or ""
+                local fnName = (functionName(real) or ""):lower()
+                if upName:find("firearmrecoil", 1, true)
+                    or fnName:find("firearmrecoil", 1, true) then
+                    return step, i, real, camera
                 end
-                if value ~= State.cameraRecoilWrapper then
-                    local lower = name:lower()
-                    if lower:find("firearmrecoil", 1, true) then
-                        return step, i, value, camera
-                    end
-                    if not candidateIndex and lower:find("recoil", 1, true) then
-                        candidateIndex, candidateValue = i, value
-                    end
+                if not candidateIndex
+                    and (upName:find("recoil", 1, true)
+                        or fnName:find("recoil", 1, true)) then
+                    candidateIndex, candidateValue = i, real
                 end
             end
         end
@@ -297,37 +339,79 @@ return function(Ctx)
             return step, candidateIndex, candidateValue, camera
         end
 
-        -- Executors that do not expose upvalue names: identify the processor
-        -- by the constants it uses. Prefer the function that handles both the
-        -- queued mouse delta and Pitch; keep a weaker candidate as fallback.
+        -- Executors that hide both upvalue and function names: identify the
+        -- processor by the constants it uses. Recoil processors reference a
+        -- recoil/impulse constant and the Pitch field.
         if type(debug.getconstants) == "function" then
-            local fallbackIndex, fallbackValue
             for i = 1, 80 do
                 local value = readUpvalue(step, i)
                 if value == nil then break end
                 if type(value) == "function" and value ~= State.cameraRecoilWrapper then
-                    local okc, consts = pcall(debug.getconstants, value)
+                    local real = unwrapCameraProcessor(value)
+                    local okc, consts = pcall(debug.getconstants, real)
                     if okc and type(consts) == "table" then
-                        local hasQueued, hasPitch = false, false
+                        local hasRecoil, hasPitch = false, false
                         for _, constant in ipairs(consts) do
                             if type(constant) == "string" then
-                                if constant:find("QueuedMouseDelta", 1, true) then
-                                    hasQueued = true
-                                elseif constant:find("Pitch", 1, true) then
+                                local lower = constant:lower()
+                                if lower:find("recoil", 1, true)
+                                    or lower:find("impulse", 1, true) then
+                                    hasRecoil = true
+                                elseif lower:find("pitch", 1, true) then
                                     hasPitch = true
                                 end
                             end
                         end
-                        if hasQueued and hasPitch then
-                            return step, i, value, camera
-                        end
-                        if not fallbackIndex and (hasQueued or hasPitch) then
-                            fallbackIndex, fallbackValue = i, value
+                        if hasRecoil and hasPitch then
+                            return step, i, real, camera
                         end
                     end
                 end
             end
-            if fallbackIndex then return step, fallbackIndex, fallbackValue, camera end
+        end
+
+        -- Last resort: direct upvalues whose upvalue 1 is the shared
+        -- Pitch/Yaw rotation table. Several camera functions may hold that
+        -- table, so score them by recoil-related constants and only hook a
+        -- clear winner; guessing here would cancel normal mouse aim.
+        local bestIndex, bestValue, bestScore, ties
+        local hasConstants = type(debug.getconstants) == "function"
+        for i = 1, 80 do
+            local value = readUpvalue(step, i)
+            if value == nil then break end
+            if type(value) == "function" and value ~= State.cameraRecoilWrapper then
+                local real = unwrapCameraProcessor(value)
+                if hasRotationField(readUpvalue(real, 1)) then
+                    local score = 0
+                    if hasConstants then
+                        local okc, consts = pcall(debug.getconstants, real)
+                        if okc and type(consts) == "table" then
+                            for _, constant in ipairs(consts) do
+                                if type(constant) == "string" then
+                                    local lower = constant:lower()
+                                    if lower:find("recoil", 1, true) then
+                                        score += 3
+                                    elseif lower:find("impulse", 1, true)
+                                        or lower:find("kick", 1, true)
+                                        or lower:find("shake", 1, true) then
+                                        score += 2
+                                    elseif lower:find("pitch", 1, true) then
+                                        score += 1
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if not bestScore or score > bestScore then
+                        bestIndex, bestValue, bestScore, ties = i, real, score, 1
+                    elseif score == bestScore then
+                        ties += 1
+                    end
+                end
+            end
+        end
+        if bestValue and ties == 1 then
+            return step, bestIndex, bestValue, camera
         end
 
         return nil
@@ -371,21 +455,28 @@ return function(Ctx)
         return true
     end
 
+    local RECOIL_BIND_NAME = "peripheral_no_recoil"
+
     local function ensureRecoilRenderStep()
-        if Ctx.Combat.recoilRenderConn then return true end
+        if Ctx.Combat.recoilRenderBound then return true end
         if type(mousemoverel) ~= "function" or not getMouseSensitivity() then
             return false
         end
-        Ctx.Combat.recoilRenderConn = RunService.RenderStepped:Connect(function()
-            if recoilQueue == 0 then return end
-            if tick() - lastRecoilAt > 0.35 then
+        local ok = pcall(function()
+            RunService:UnbindFromRenderStep(RECOIL_BIND_NAME)
+            RunService:BindToRenderStep(RECOIL_BIND_NAME, 9, function()
+                if recoilQueue == 0 then return end
+                if tick() - lastRecoilAt > 0.35 then
+                    recoilQueue = 0
+                    return
+                end
+                local step = recoilQueue
                 recoilQueue = 0
-                return
-            end
-            local step = recoilQueue
-            recoilQueue = 0
-            pushMouseRecoil(step)
+                pushMouseRecoil(step)
+            end)
         end)
+        if not ok then return false end
+        Ctx.Combat.recoilRenderBound = true
         return true
     end
 
@@ -484,10 +575,24 @@ return function(Ctx)
             return true
         end
 
+        if noRecoilWrapper
+            and readUpvalue(State.originalFireFunction, index) == noRecoilWrapper then
+            return true
+        end
+
         noRecoilWrapper = buildNoRecoilWrapper(original)
         if not noRecoilWrapper then return false end
         pcall(setUpvalue, State.originalFireFunction, index, noRecoilWrapper)
         return true
+    end
+
+    local function clearFireNoRecoil()
+        if not State.originalFireFunction then return end
+        local index = State.recoilUpvalIndex
+        if type(index) ~= "number" or type(State.originalRecoilUpval) ~= "function" then return end
+        if readUpvalue(State.originalFireFunction, index) == noRecoilWrapper then
+            pcall(setUpvalue, State.originalFireFunction, index, State.originalRecoilUpval)
+        end
     end
 
     -- value: 0-100 (0 = stock recoil, 50 = half recoil, 95 = 5% left).
@@ -503,10 +608,16 @@ return function(Ctx)
         -- Supersede any older retry loop.
         retryToken += 1
 
-        -- Camera recoil is the real one; it does not depend on Bullets.Fire
-        -- being resolved, so hook it first and independently.
+        -- Camera recoil is the visible one. Only fall back to scaling the
+        -- Bullets.Fire impulse upvalue when the camera processor cannot be
+        -- found, otherwise both corrections stack and over-compensate.
         local cameraHooked = applyCameraNoRecoil(percent)
-        local fireHooked   = applyFireNoRecoil(percent)
+        local fireHooked = false
+        if cameraHooked then
+            clearFireNoRecoil()
+        else
+            fireHooked = applyFireNoRecoil(percent)
+        end
 
         if not cameraHooked and not fireHooked and not State.noRecoilWarned then
             State.noRecoilWarned = true
@@ -516,7 +627,7 @@ return function(Ctx)
         -- Config load applies the slider before the Character camera exists,
         -- and Bullets.Fire may not be resolved yet on first join. Keep trying
         -- for a minute instead of silently staying off.
-        if percent > 0 and not (cameraHooked and fireHooked) then
+        if percent > 0 and not cameraHooked then
             local token = retryToken
             task.spawn(function()
                 for _ = 1, 120 do
@@ -524,9 +635,11 @@ return function(Ctx)
                     if token ~= retryToken then return end
                     if (State.noRecoilStrength or 0) <= 0 then return end
                     local percentNow = State.noRecoilStrength * 100
-                    local cam  = applyCameraNoRecoil(percentNow)
-                    local fire = applyFireNoRecoil(percentNow)
-                    if cam and fire then return end
+                    if applyCameraNoRecoil(percentNow) then
+                        clearFireNoRecoil()
+                        return
+                    end
+                    applyFireNoRecoil(percentNow)
                 end
             end)
         end

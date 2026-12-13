@@ -699,22 +699,6 @@ return function(Ctx)
             function(v) applyAccent(v) end)
 
         local ScriptSec = col2:AddSection("Script")
-        ScriptSec:AddButton({
-            flag = "RunDiagnostics", text = "Run Diagnostics",
-            callback = function()
-                if Ctx.Diagnostics and type(Ctx.Diagnostics.run) == "function" then
-                    task.spawn(Ctx.Diagnostics.run)
-                end
-            end,
-        })
-        ScriptSec:AddButton({
-            flag = "ScanGameScripts", text = "Scan Game Scripts",
-            callback = function()
-                if Ctx.Scanner and type(Ctx.Scanner.run) == "function" then
-                    task.spawn(Ctx.Scanner.run)
-                end
-            end,
-        })
         local unloading = false
         ScriptSec:AddButton({
             flag = "UnloadScript", text = "Unload Script",
