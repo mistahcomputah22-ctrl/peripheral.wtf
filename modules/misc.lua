@@ -44,22 +44,27 @@ return function(Ctx)
         end
 
         local uid = LocalPlayer.UserId
-        for _, v in next, filtergc("table", { Keys = { "UserId", "Health", "MoveState" } }) do
-            local ok2, match = pcall(function()
-                return rawget(v, "UserId") == uid
-                    and type(rawget(v, "Health")) == "table"
-                    and type(rawget(v, "MoveState")) == "string"
-            end)
-            if ok2 and match then return v end
+        if type(filtergc) == "function" then
+            local okGc, objects = pcall(filtergc, "table", { Keys = { "UserId", "Health", "MoveState" } })
+            if okGc and type(objects) == "table" then
+                for _, v in next, objects do
+                    local ok2, match = pcall(function()
+                        return rawget(v, "UserId") == uid
+                            and type(rawget(v, "Health")) == "table"
+                            and type(rawget(v, "MoveState")) == "string"
+                    end)
+                    if ok2 and match then return v end
+                end
+            end
         end
 
         return nil
     end
 
     local function setSpoofedName(newName)
-        State.spoofedUsername   = newName
-        LocalPlayer.Name        = newName
-        LocalPlayer.DisplayName = newName
+        State.spoofedUsername = newName
+        pcall(function() LocalPlayer.Name = newName end)
+        pcall(function() LocalPlayer.DisplayName = newName end)
 
         local plrGui = LocalPlayer.PlayerGui
         if plrGui then
@@ -114,6 +119,7 @@ return function(Ctx)
         end
     end
 
+    local savedPenaltyFields = nil
     local function applyNoSprintPenalty(enabled)
         if not enabled then
             if State.originalPenaltyFunc and State.originalPenaltyIdx then
@@ -122,29 +128,63 @@ return function(Ctx)
             State.originalPenaltyFunc  = nil
             State.originalPenaltyIdx   = nil
             State.originalPenaltyUpval = nil
+            if savedPenaltyFields then
+                local saved = savedPenaltyFields
+                savedPenaltyFields = nil
+                pcall(function()
+                    if saved.char then
+                        for key, value in pairs(saved.values) do
+                            rawset(saved.char, key, value)
+                        end
+                    end
+                end)
+            end
             return
         end
 
         local found = false
-        for _, v in next, filtergc("function", { IgnoreExecutor = true }) do
-            if found then break end
-            if not islclosure(v) then continue end
-            local ok, info = pcall(getinfo, v)
-            if not ok or not info then continue end
+        if type(filtergc) == "function" then
+            local okGc, objects = pcall(filtergc, "function", { IgnoreExecutor = true })
+            if okGc and type(objects) == "table" then
+                for _, v in next, objects do
+                    if found then break end
+                    if type(islclosure) == "function" and not islclosure(v) then continue end
 
-            for i = 1, 20 do
-                local ok2, upval = pcall(debug.getupvalue, v, i)
-                if not ok2 then break end
-                if type(upval) == "number" and upval > 0.1 and upval < 1.0 then
-                    local ok3, name = pcall(debug.getupvaluename or function() return "" end, v, i)
-                    local nm = (ok3 and name or ""):lower()
-                    if nm:find("penalty") or nm:find("sprint") or nm:find("stamina") or nm:find("speed") then
-                        State.originalPenaltyFunc  = v
-                        State.originalPenaltyIdx   = i
-                        State.originalPenaltyUpval = upval
-                        pcall(debug.setupvalue, v, i, 0)
-                        found = true
-                        break
+                    local fnName = ""
+                    if type(getinfo) == "function" then
+                        local ok, info = pcall(getinfo, v)
+                        if ok and type(info) == "table" and type(info.name) == "string" then
+                            fnName = info.name:lower()
+                        end
+                    elseif debug and type(debug.info) == "function" then
+                        local ok, name = pcall(debug.info, v, "n")
+                        if ok and type(name) == "string" then fnName = name:lower() end
+                    end
+
+                    for i = 1, 20 do
+                        local ok2, upval, extra = pcall(debug.getupvalue, v, i)
+                        if not ok2 or upval == nil then break end
+                        if type(upval) == "number" and upval > 0.1 and upval < 1.0 then
+                            local nm = fnName
+                            if type(extra) == "string" and extra ~= "" then
+                                nm = nm .. " " .. extra:lower()
+                            end
+                            if type(debug.getupvaluename) == "function" then
+                                local ok3, name = pcall(debug.getupvaluename, v, i)
+                                if ok3 and type(name) == "string" and name ~= "" then
+                                    nm = nm .. " " .. name:lower()
+                                end
+                            end
+                            if nm:find("penalty") or nm:find("sprint")
+                                or nm:find("stamina") or nm:find("speed") then
+                                State.originalPenaltyFunc  = v
+                                State.originalPenaltyIdx   = i
+                                State.originalPenaltyUpval = upval
+                                pcall(debug.setupvalue, v, i, 0)
+                                found = true
+                                break
+                            end
+                        end
                     end
                 end
             end
@@ -156,47 +196,81 @@ return function(Ctx)
             end)
             if ok and pc and pc.Character then
                 local char = pc.Character
+                local saved = {}
                 pcall(function()
                     if type(rawget(char, "SprintPenalty")) == "number" then
+                        saved.SprintPenalty = rawget(char, "SprintPenalty")
                         rawset(char, "SprintPenalty", 0)
                     end
                     if type(rawget(char, "AimPenalty")) == "number" then
+                        saved.AimPenalty = rawget(char, "AimPenalty")
                         rawset(char, "AimPenalty", 0)
                     end
                 end)
+                if next(saved) then
+                    savedPenaltyFields = { char = char, values = saved }
+                end
             end
         end
     end
 
+    local originalFOV = nil
     local function applyCustomFOV(enabled, fovValue)
         if State.fovTweenConn then
             State.fovTweenConn:Disconnect()
             State.fovTweenConn = nil
         end
         State.customFOVActive = enabled
-        if not enabled then return end
+        local Camera = Services.Camera
+        if not enabled then
+            if originalFOV ~= nil and Camera then
+                pcall(function() Camera.FieldOfView = originalFOV end)
+            end
+            originalFOV = nil
+            return
+        end
+        if Camera and originalFOV == nil then
+            local ok, fov = pcall(function() return Camera.FieldOfView end)
+            if ok and type(fov) == "number" then originalFOV = fov end
+        end
         State.fovTweenConn = RunService.RenderStepped:Connect(function()
-            Services.Camera.FieldOfView = fovValue
+            local cam = Services.Camera
+            if cam then
+                pcall(function() cam.FieldOfView = fovValue end)
+            end
         end)
     end
 
     local footstepConns = {}
+    local mutedSounds = {}
     local function setNoFootsteps(enabled)
         for _, c in ipairs(footstepConns) do c:Disconnect() end
         table.clear(footstepConns)
-        if not enabled then return end
 
-        local function muteChar(char)
-            if not char then return end
-            local function muteDesc(desc)
-                if desc:IsA("Sound") then
-                    local name = desc.Name:lower()
-                    if name:find("step") or name:find("foot") or name:find("land")
-                        or name:find("run") or name:find("walk") or name:find("jump") then
-                        desc.Volume = 0
-                    end
+        if not enabled then
+            for sound, volume in pairs(mutedSounds) do
+                if sound and sound.Parent then
+                    pcall(function() sound.Volume = volume end)
                 end
             end
+            table.clear(mutedSounds)
+            return
+        end
+
+        local function muteDesc(desc)
+            if desc:IsA("Sound") then
+                local name = desc.Name:lower()
+                if name:find("step") or name:find("foot") or name:find("land")
+                    or name:find("run") or name:find("walk") or name:find("jump") then
+                    if mutedSounds[desc] == nil then
+                        mutedSounds[desc] = desc.Volume
+                    end
+                    desc.Volume = 0
+                end
+            end
+        end
+        local function muteChar(char)
+            if not char then return end
             for _, desc in ipairs(char:GetDescendants()) do muteDesc(desc) end
             table.insert(footstepConns, char.DescendantAdded:Connect(muteDesc))
         end
@@ -204,8 +278,10 @@ return function(Ctx)
         if LocalPlayer.Character then muteChar(LocalPlayer.Character) end
         table.insert(footstepConns, LocalPlayer.CharacterAdded:Connect(function(char)
             task.wait(0.3)
+            if not State.footstepsMuted then return end
             muteChar(char)
         end))
+        State.footstepsMuted = true
     end
 
     local function sendKillSay(chatLib, victimName)
@@ -222,7 +298,11 @@ return function(Ctx)
         end)
     end
 
-    LocalPlayer.CharacterAdded:Connect(function()
+    if State.footstepsMuted == nil then State.footstepsMuted = false end
+    if State.Connections.charEquipResetConn then
+        State.Connections.charEquipResetConn:Disconnect()
+    end
+    State.Connections.charEquipResetConn = LocalPlayer.CharacterAdded:Connect(function()
         State.equipAnywhereHooked = false
     end)
 

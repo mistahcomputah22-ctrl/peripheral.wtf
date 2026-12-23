@@ -118,24 +118,49 @@ return function(Ctx)
         spoofReportVelocity(args, hrp)
     end
 
-    local networkMT = getrawmetatable(network)
-    if networkMT and rawget(networkMT, "__namecall") then
-        local oldNamecall = rawget(networkMT, "__namecall")
-        setreadonly(networkMT, false)
-        networkMT.__namecall = function(self, ...)
-            local method = getnamecallmethod()
-            if method == "Send" then
-                return network.Send(self, ...)
-            elseif method == "Fetch" and type(network.Fetch) == "function" then
-                return network.Fetch(self, ...)
-            end
-            return oldNamecall(self, ...)
+    local function setReadonlySafe(obj, value)
+        if type(setreadonly) == "function" then
+            pcall(setreadonly, obj, value)
         end
-        setreadonly(networkMT, true)
     end
 
-    setreadonly(network, false)
-    network.Send = function(self, name, ...)
+    local networkMT, oldNamecall
+    local namecallHooked = false
+    if type(getrawmetatable) == "function" and type(setreadonly) == "function" then
+        local okMt, mt = pcall(getrawmetatable, network)
+        if okMt and mt then
+            local mtx = rawget(mt, "__namecall")
+            if type(mtx) == "function" then
+                networkMT    = mt
+                oldNamecall  = mtx
+                local okHook = pcall(function()
+                    setreadonly(mt, false)
+                    rawset(mt, "__namecall", function(self, ...)
+                        local method
+                        if type(getnamecallmethod) == "function" then
+                            local okMethod, value = pcall(getnamecallmethod)
+                            if okMethod then method = value end
+                        end
+                        if method == "Send" then
+                            return network.Send(self, ...)
+                        elseif method == "Fetch" and type(network.Fetch) == "function" then
+                            return network.Fetch(self, ...)
+                        end
+                        return oldNamecall(self, ...)
+                    end)
+                end)
+                if okHook then
+                    namecallHooked = true
+                else
+                    pcall(rawset, mt, "__namecall", oldNamecall)
+                    networkMT, oldNamecall = nil, nil
+                end
+                pcall(setreadonly, mt, true)
+            end
+        end
+    end
+
+    local function wrappedSend(self, name, ...)
         if bannedPackets[name] then return end
 
         if name == "Character State Report" then
@@ -153,20 +178,52 @@ return function(Ctx)
         return oldSend(self, name, ...)
     end
 
-    if type(oldFetch) == "function" then
-        network.Fetch = function(self, name, ...)
-            if bannedPackets[name] then return end
+    local function wrappedFetch(self, name, ...)
+        if bannedPackets[name] then return end
 
-            if name == "Character State Report" then
-                local args = table.pack(...)
-                prepareStateReport(args)
-                return oldFetch(self, name, table.unpack(args, 1, args.n))
-            end
-
-            return oldFetch(self, name, ...)
+        if name == "Character State Report" then
+            local args = table.pack(...)
+            prepareStateReport(args)
+            return oldFetch(self, name, table.unpack(args, 1, args.n))
         end
-    end
-    setreadonly(network, true)
 
-    Ctx.Network = network
+        return oldFetch(self, name, ...)
+    end
+
+    local hookedNetwork = false
+    if type(oldSend) == "function" then
+        setReadonlySafe(network, false)
+        local okSend = pcall(function() network.Send = wrappedSend end)
+        local okFetch = true
+        if type(oldFetch) == "function" then
+            okFetch = pcall(function() network.Fetch = wrappedFetch end)
+        end
+        setReadonlySafe(network, true)
+        hookedNetwork = okSend and okFetch
+    end
+
+    local function restoreNetwork()
+        if not hookedNetwork and not namecallHooked then return end
+
+        setReadonlySafe(network, false)
+        if hookedNetwork then
+            pcall(function()
+                if network.Send ~= oldSend then network.Send = oldSend end
+                if type(oldFetch) == "function" and network.Fetch ~= oldFetch then
+                    network.Fetch = oldFetch
+                end
+            end)
+        end
+        if namecallHooked and networkMT and oldNamecall then
+            setReadonlySafe(networkMT, false)
+            pcall(rawset, networkMT, "__namecall", oldNamecall)
+            setReadonlySafe(networkMT, true)
+            namecallHooked = false
+        end
+        setReadonlySafe(network, true)
+        hookedNetwork = false
+    end
+
+    Ctx.Network        = network
+    Ctx.NetworkRestore = restoreNetwork
 end

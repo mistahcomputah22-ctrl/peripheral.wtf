@@ -24,6 +24,10 @@ return function(Ctx)
     local sendKillSay      = Ctx.Misc.sendKillSay
     local Combat           = Ctx.Combat
     local getUpvalue       = (debug and debug.getupvalue) or getupvalue
+    local setUpvalue       = (debug and debug.setupvalue) or setupvalue
+    local executorGetInfo  = type(getinfo) == "function" and getinfo or nil
+    local debugGetInfo     = debug and debug.getinfo
+    local debugInfo        = debug and debug.info
 
     local MagicAim    = globals.MagicAim
     local MagicBullet = globals.MagicBullet
@@ -213,7 +217,7 @@ return function(Ctx)
             if dx * dx + dy * dy + dz * dz > maxDistSq then continue end
 
             local sp, onScreen = camera:WorldToViewportPoint(p)
-            if not onScreen then continue end
+            if not onScreen or sp.Z <= 0 then continue end
 
             local sdx, sdy = sp.X - mousePos.X, sp.Y - mousePos.Y
             local sdSq = sdx * sdx + sdy * sdy
@@ -235,12 +239,20 @@ return function(Ctx)
         return bestPart, bestModel, bestPlayer
     end
 
-    local function resolveVelocity(player, origin, targetPos, bulletSpeed, usePrediction)
+    local function resolveVelocity(player, part, origin, targetPos, bulletSpeed, usePrediction)
         local zero = V3(0, 0, 0)
         if not usePrediction then return zero, zero end
 
+        local root = (part.Parent and part.Parent.PrimaryPart) or part
+        local okVelocity, direct = pcall(function()
+            return root.AssemblyLinearVelocity
+        end)
+        if not okVelocity or typeof(direct) ~= "Vector3" then direct = nil end
+
         local tr = State.VelocityTracker[player.UserId]
-        if not tr or not tr.smoothed then return zero, zero end
+        local base = direct
+        if not base and tr and tr.smoothed then base = tr.smoothed end
+        if not base then return zero, zero end
 
         local dx = targetPos.X - origin.X
         local dy = targetPos.Y - origin.Y
@@ -248,9 +260,13 @@ return function(Ctx)
         local dist = msqrt(dx * dx + dy * dy + dz * dz)
 
         local predScale = clamp((dist - 5) / 70, 0.0, 1.0)
-        local vel = tr.smoothed * predScale
+        local vel = V3(
+            clamp(base.X, -120, 120),
+            clamp(base.Y, -120, 120),
+            clamp(base.Z, -120, 120)
+        ) * predScale
 
-        local accel = tr.accel or zero
+        local accel = (tr and tr.accel) or zero
         if accel ~= zero then
             accel = accel * (0.35 * predScale)
             if tr.strafeDetected then accel = accel * 0.4 end
@@ -337,9 +353,49 @@ return function(Ctx)
     local _physSpeed = 4700
     local _physGravAbs = mabs(Constants.projectile_grav)
 
+    local function readField(tbl, key)
+        if type(tbl) ~= "table" then return nil end
+        local ok, value = pcall(function() return tbl[key] end)
+        if ok and value ~= nil then return value end
+        local inner = rawget(tbl, "__item")
+        if type(inner) == "table" and inner ~= tbl then
+            ok, value = pcall(function() return inner[key] end)
+            if ok then return value end
+        end
+        return nil
+    end
+
+    local function weaponStats(weaponData)
+        local inner   = type(weaponData) == "table"
+            and (rawget(weaponData, "__item") or weaponData) or nil
+        local name    = inner and inner.Name or nil
+        local speed   = nil
+        local gravity = nil
+
+        local fireConfig = readField(weaponData, "FireConfig")
+        if type(fireConfig) == "table" then
+            speed = tonumber(readField(fireConfig, "MuzzleVelocity"))
+        end
+
+        if name then
+            local fallbackSpeed, fallbackGravity = getWeaponPhysics(name)
+            speed   = speed or fallbackSpeed
+            gravity = gravity or fallbackGravity
+        end
+
+        local configuredGrav = Constants.Globals and Constants.Globals.ProjectileGravity
+        gravity = tonumber(configuredGrav) or tonumber(gravity) or Constants.projectile_grav
+
+        _physName    = name or _physName
+        _physSpeed   = (type(speed) == "number" and speed > 100) and speed or 4700
+        _physGravAbs = mabs(gravity)
+        State.bulletSpeed = _physSpeed
+        return _physSpeed, _physGravAbs
+    end
+
     local function initSilentAim()
         local ok, Bullets = pcall(require, ReplicatedStorage.Client.Libraries.Bullets)
-        if not ok or not Bullets then return end
+        if not ok or not Bullets or type(Bullets.Fire) ~= "function" then return end
 
         local chatLib
         pcall(function()
@@ -350,65 +406,133 @@ return function(Ctx)
         State.originalFire         = Bullets.Fire
         State.originalFireFunction = Bullets.Fire
 
-        if type(getUpvalue) == "function" then
-            -- Executors differ: some return the upvalue name then value,
-            -- others return the value only. Normalise both shapes.
-            local function readUpvalue(fn, index)
-                local ok, a, b = pcall(getUpvalue, fn, index)
-                if not ok then return nil, nil end
-                -- Roblox/typical executors: (name, value). Some return value
-                -- only; a few return (value, name). Detect the shape by type.
-                if type(a) == "string" and b ~= nil then return b, a end
-                if type(b) == "string" and a ~= nil then return a, b end
-                if type(a) == "string" then return nil, a end
-                return a, nil
-            end
+        -- Executors differ: some return the upvalue name then value,
+        -- others return the value only. Normalise both shapes.
+        local function readUpvalue(fn, index)
+            if type(getUpvalue) ~= "function" then return nil, nil end
+            local ok, a, b = pcall(getUpvalue, fn, index)
+            if not ok then return nil, nil end
+            if type(a) == "string" and b ~= nil then return b, a end
+            if type(b) == "string" and a ~= nil then return a, b end
+            if type(a) == "string" then return nil, a end
+            return a, nil
+        end
 
-            -- AR2's Fire has had its upvalues reordered between updates, so
-            -- fixed indices are not safe. Find the helpers by the debug names
-            -- the game itself uses (getSpreadVector / getFireImpulse).
-            local function findUpvalue(fn, patterns)
-                local sawName = false
-                for _, pattern in ipairs(patterns) do
-                    for i = 1, 160 do
-                        local value, name = readUpvalue(fn, i)
-                        if value == nil and name == nil then break end
-                        if type(name) == "string" then
-                            sawName = true
-                            if type(value) == "function" and name:lower():find(pattern, 1, true) then
-                                return i, value, name
-                            end
+        -- getupvalue names are stripped by most executors. The function
+        -- metadata still exposes the real name (getSpreadVector, getFireImpulse),
+        -- which is how ARS.RED finds these helpers on current AR2 builds.
+        local function functionName(fn)
+            if type(fn) ~= "function" then return nil end
+            -- Executors expose getinfo(fn) (or Lua 5.1-style getinfo(fn, "n"));
+            -- plain Luau exposes debug.info(fn, "n").
+            if executorGetInfo then
+                local ok, info = pcall(executorGetInfo, fn)
+                if ok then
+                    if type(info) == "table" and type(info.name) == "string"
+                        and info.name ~= "" then
+                        return info.name
+                    elseif type(info) == "string" and info ~= "" then
+                        return info
+                    end
+                end
+                local ok2, info2 = pcall(executorGetInfo, fn, "n")
+                if ok2 then
+                    if type(info2) == "string" and info2 ~= "" then return info2 end
+                    if type(info2) == "table" and type(info2.name) == "string"
+                        and info2.name ~= "" then
+                        return info2.name
+                    end
+                end
+            end
+            if type(debugGetInfo) == "function" then
+                local ok, info = pcall(debugGetInfo, fn)
+                if ok then
+                    if type(info) == "table" and type(info.name) == "string"
+                        and info.name ~= "" then
+                        return info.name
+                    elseif type(info) == "string" and info ~= "" then
+                        return info
+                    end
+                end
+            end
+            if type(debugInfo) == "function" then
+                local ok, name = pcall(debugInfo, fn, "n")
+                if ok and type(name) == "string" and name ~= "" then return name end
+            end
+            return nil
+        end
+
+        local function findHelper(fn, patterns, fallbackIndex)
+            local fallbackValue, fallbackName
+            for i = 1, 64 do
+                local value, upName = readUpvalue(fn, i)
+                if value == nil and upName == nil then break end
+                if i == fallbackIndex then
+                    fallbackValue, fallbackName = value, upName
+                end
+                if type(value) == "function" then
+                    local meta   = functionName(value)
+                    local lower  = type(meta) == "string" and meta:lower() or ""
+                    local upLow  = type(upName) == "string" and upName:lower() or ""
+                    for _, pattern in ipairs(patterns) do
+                        if lower:find(pattern, 1, true) or upLow:find(pattern, 1, true) then
+                            return i, value, meta or upName
                         end
                     end
                 end
-                return nil, nil, nil, sawName
+            end
+            if type(fallbackValue) == "function" then
+                return fallbackIndex, fallbackValue, fallbackName
+            end
+            return nil, nil, nil
+        end
+
+        -- Current AR2: uv3=getSpredAngle, uv5=getSpreadVector,
+        -- uv6=castLocalBullet, uv9=getFireImpulse. Metadata wins; the
+        -- fallback slots keep executors without getinfo working.
+        local spreadIdx, spreadFn, spreadName =
+            findHelper(State.originalFireFunction, { "spreadvector" }, 5)
+        State.spreadUpvalIndex    = spreadIdx
+        State.spreadUpvalName     = spreadName
+        State.originalSpreadUpval = type(spreadFn) == "function" and spreadFn or nil
+
+        local recoilIdx, recoilFn, recoilName =
+            findHelper(State.originalFireFunction, { "fireimpulse" }, 9)
+        State.recoilUpvalIndex    = recoilIdx
+        State.recoilUpvalName     = recoilName
+        State.originalRecoilUpval = type(recoilFn) == "function" and recoilFn or nil
+
+        local function fireWithSpreadBypass(...)
+            local fireFn = State.originalFireFunction
+            local index  = State.spreadUpvalIndex
+            local originalSpread = State.originalSpreadUpval
+            if type(fireFn) ~= "function" or type(index) ~= "number"
+                or type(originalSpread) ~= "function"
+                or type(setUpvalue) ~= "function" then
+                return fireFn(...)
             end
 
-            local spreadIdx, spreadFn, spreadName =
-                findUpvalue(State.originalFireFunction, { "spreadvector", "spread_vector" })
-            if type(spreadFn) ~= "function" then
-                -- Executors that don't expose upvalue names still work because
-                -- AR2 has kept these helper slots stable for years.
-                spreadFn, spreadName = readUpvalue(State.originalFireFunction, 3)
-                if type(spreadFn) == "function" then spreadIdx = 3 end
-            end
-            if type(spreadFn) == "function" then
-                State.spreadUpvalIndex    = spreadIdx
-                State.spreadUpvalName     = spreadName
-                State.originalSpreadUpval = spreadFn
+            local current = readUpvalue(fireFn, index)
+            if type(current) ~= "function" then current = originalSpread end
+
+            -- Fire calls getSpreadVector(random, direction, spreadAngle).
+            -- Returning direction removes the visual cone around the aim
+            -- point; the server still receives the same direction argument.
+            local function noSpread(_, inDirection, ...)
+                if typeof(inDirection) == "Vector3" and inDirection.Magnitude > 0.0001 then
+                    return inDirection.Unit
+                end
+                return current(_, inDirection, ...)
             end
 
-            local recoilIdx, recoilFn, recoilName =
-                findUpvalue(State.originalFireFunction, { "fireimpulse", "recoil" })
-            if type(recoilFn) ~= "function" then
-                recoilFn, recoilName = readUpvalue(State.originalFireFunction, 6)
-                if type(recoilFn) == "function" then recoilIdx = 6 end
+            local changed = pcall(setUpvalue, fireFn, index, noSpread)
+            local results = table.pack(pcall(fireFn, ...))
+            if changed then
+                pcall(setUpvalue, fireFn, index, current)
             end
-            if type(recoilFn) == "function" then
-                State.recoilUpvalIndex    = recoilIdx
-                State.recoilUpvalName     = recoilName
-                State.originalRecoilUpval = recoilFn
-            end
+
+            if not results[1] then error(results[2], 0) end
+            return table.unpack(results, 2, results.n)
         end
 
         Bullets.Fire = function(self, playerController, weaponInstance, weaponData, origin, direction, shotId)
@@ -430,24 +554,15 @@ return function(Ctx)
                 weaponData.FireMode = "Automatic"
             end
 
-            if weaponData and type(weaponData) == "table" then
-                local inner = rawget(weaponData, "__item") or weaponData
-                if type(inner) == "table" and inner.Name and inner.Name ~= _physName then
-                    _physName = inner.Name
-                    local sp, gr = getWeaponPhysics(inner.Name)
-                    _physSpeed = sp or 4700
-                    _physGravAbs = mabs(gr or Constants.projectile_grav)
-                    State.bulletSpeed = _physSpeed
-                    if gr then Constants.projectile_grav = gr end
-                end
-            end
-
-            local bs = _physSpeed
-            local gravAbs = _physGravAbs
+            local bs, gravAbs = weaponStats(weaponData)
+            local aimed = false
 
             if MagicAim.on then
                 local mOrigin, mDir = resolveMagicAim(origin, bs)
-                if mOrigin and mDir then origin = mOrigin; direction = mDir end
+                if mOrigin and mDir then
+                    origin, direction = mOrigin, mDir
+                    aimed = true
+                end
             end
 
             if globals.SilentAim.Enabled or globals.Wallbang.Enabled then
@@ -464,7 +579,7 @@ return function(Ctx)
                 )
 
                 if part then
-                    local vel, accel = resolveVelocity(player, origin, part.Position, bs, usePred)
+                    local vel, accel = resolveVelocity(player, part, origin, part.Position, bs, usePred)
 
                     local delay = 0
                     if usePred and (vel.Magnitude > 0.01 or accel.Magnitude > 0.01) then
@@ -483,6 +598,7 @@ return function(Ctx)
                     local dirVec = finalPos - origin
                     if dirVec.Magnitude > 0.01 then
                         direction = dirVec.Unit
+                        aimed = true
                     end
 
                     if globals.KillSay.Enabled and model then
@@ -509,7 +625,17 @@ return function(Ctx)
                 )
             end
 
-            return State.originalFire(self, playerController, weaponInstance, weaponData, origin, direction, shotId)
+            if aimed then
+                return fireWithSpreadBypass(
+                    self, playerController, weaponInstance, weaponData,
+                    origin, direction, shotId
+                )
+            end
+
+            return State.originalFire(
+                self, playerController, weaponInstance, weaponData,
+                origin, direction, shotId
+            )
         end
     end
 

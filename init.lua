@@ -4,7 +4,6 @@
 if getgenv().CheatLoaded then
     return print("[peripheral.wtf] Already Loaded!")
 end
-getgenv().CheatLoaded = true
 
 if type(getconnections) == "function" then
     local okConns, conns = pcall(getconnections, game:GetService("ScriptContext").Error)
@@ -112,6 +111,9 @@ local V3               = Ctx.Math.V3
 local State            = Ctx.State
 local globals          = Ctx.globals
 local WorldToScreen    = Ctx.Utils.WorldToScreen
+local setRenderProperty = type(setrenderproperty) == "function"
+    and setrenderproperty
+    or function(obj, prop, value) obj[prop] = value end
 
 local fovVisible  = false
 local fovRadius   = nil
@@ -150,22 +152,22 @@ local function MainLoop()
 
         if globals.Aimbot.ShowFOV then
             local radius = globals.SilentAim.Enabled and globals.SilentAim.FOV or globals.Aimbot.FOV
-            setrenderproperty(State.FOVCircle, "Position", mousePos)
+            setRenderProperty(State.FOVCircle, "Position", mousePos)
             if fovRadius ~= radius then
                 fovRadius = radius
-                setrenderproperty(State.FOVCircle, "Radius", radius)
+                setRenderProperty(State.FOVCircle, "Radius", radius)
             end
             if fovColor ~= globals.Aimbot.FOVColor then
                 fovColor = globals.Aimbot.FOVColor
-                setrenderproperty(State.FOVCircle, "Color", fovColor)
+                setRenderProperty(State.FOVCircle, "Color", fovColor)
             end
             if not fovVisible then
                 fovVisible = true
-                setrenderproperty(State.FOVCircle, "Visible", true)
+                setRenderProperty(State.FOVCircle, "Visible", true)
             end
         elseif fovVisible then
             fovVisible = false
-            setrenderproperty(State.FOVCircle, "Visible", false)
+            setRenderProperty(State.FOVCircle, "Visible", false)
         end
 
         if globals.ZombieCircle.Enabled and LocalPlayer.Character then
@@ -196,18 +198,7 @@ local function MainLoop()
                 local target, targetPart = Ctx.Combat.GetClosestPlayer(mousePos)
 
                 if aimActive and target and targetPart then
-                    local aimPosition = targetPart.Position
-
-                    if globals.Aimbot.Prediction then
-                        local velocity = State.Prediction:velocity(State.CurrentTarget)
-                        local dist     = (aimPosition - Camera.CFrame.Position).Magnitude
-                        aimPosition    = aimPosition + velocity * (dist / State.bulletSpeed)
-                    end
-
-                    local screenPos, onScreen = WorldToScreen(aimPosition)
-                    State.CurrentTargetScreenPos = onScreen and V2(screenPos.X, screenPos.Y) or nil
-
-                    Ctx.Combat.AimAt(aimPosition, mousePos)
+                    Ctx.Combat.AimAt(targetPart.Position, mousePos)
                 end
             elseif snapLines and State.CurrentTargetPart and State.CurrentTargetPart.Parent then
                 local screenPos, onScreen = WorldToScreen(State.CurrentTargetPart.Position)
@@ -215,20 +206,20 @@ local function MainLoop()
             end
 
             if snapLines and State.CurrentTarget and State.CurrentTargetPart and State.CurrentTargetScreenPos then
-                setrenderproperty(State.SnapLine, "From",  mousePos)
-                setrenderproperty(State.SnapLine, "To",    State.CurrentTargetScreenPos)
-                setrenderproperty(State.SnapLine, "Color", globals.Aimbot.SnapLineColor)
+                setRenderProperty(State.SnapLine, "From",  mousePos)
+                setRenderProperty(State.SnapLine, "To",    State.CurrentTargetScreenPos)
+                setRenderProperty(State.SnapLine, "Color", globals.Aimbot.SnapLineColor)
                 if not snapVisible then
                     snapVisible = true
-                    setrenderproperty(State.SnapLine, "Visible", true)
+                    setRenderProperty(State.SnapLine, "Visible", true)
                 end
             elseif snapVisible then
                 snapVisible = false
-                setrenderproperty(State.SnapLine, "Visible", false)
+                setRenderProperty(State.SnapLine, "Visible", false)
             end
         elseif snapVisible then
             snapVisible = false
-            setrenderproperty(State.SnapLine, "Visible", false)
+            setRenderProperty(State.SnapLine, "Visible", false)
         end
 
         Ctx.Combat.RunTriggerbot(mousePos, Camera.CFrame.Position)
@@ -244,9 +235,15 @@ local function MainLoop()
 end
 
 local function Cleanup()
+    State.noRecoilWatchdog = false
+
     if Ctx.Fly and Ctx.Fly.disable then pcall(Ctx.Fly.disable) end
+    if Ctx.Visuals and Ctx.Visuals.cleanupHitmarker then pcall(Ctx.Visuals.cleanupHitmarker) end
+    if Ctx.ESP and Ctx.ESP.cleanupWorldESP then pcall(Ctx.ESP.cleanupWorldESP) end
+    if type(Ctx.NetworkRestore) == "function" then pcall(Ctx.NetworkRestore) end
 
     State.Prediction:setEnabled(false)
+    if Ctx.Combat.cleanupPrediction then pcall(Ctx.Combat.cleanupPrediction) end
     table.clear(State.Prediction.Players)
 
     if State.WatermarkGui then
@@ -276,6 +273,11 @@ local function Cleanup()
     if State.Connections.charClassConn      then State.Connections.charClassConn:Disconnect() end
     if State.Connections.fireModeEquipConn  then State.Connections.fireModeEquipConn:Disconnect() end
     if State.fireModeEquipConn              then State.fireModeEquipConn:Disconnect() end
+    if State.allFireModesConn               then State.allFireModesConn:Disconnect() end
+    if State.Connections.allFireModesConn   then State.Connections.allFireModesConn:Disconnect() end
+    if State.reloadEquipConn                then State.reloadEquipConn:Disconnect() end
+    if State.Connections.reloadEquipConn    then State.Connections.reloadEquipConn:Disconnect() end
+    if State.gunEquipConn                   then State.gunEquipConn:Disconnect() end
     if State.Connections.predConn           then State.Connections.predConn:Disconnect() end
     if State.Connections.weaponCharConn     then State.Connections.weaponCharConn:Disconnect() end
     if State.wallbangTagConn                then State.wallbangTagConn:Disconnect() end
@@ -300,8 +302,14 @@ local function Cleanup()
 
     do
         local ok, B = pcall(require, Services.ReplicatedStorage.Client.Libraries.Bullets)
-        if ok and B and State.originalFire and isfunctionhooked(B.Fire) then
-            restorefunction(B.Fire)
+        if ok and B and type(State.originalFire) == "function" then
+            if type(isfunctionhooked) == "function" and type(restorefunction) == "function"
+                and isfunctionhooked(B.Fire) then
+                pcall(restorefunction, B.Fire)
+            end
+            if B.Fire ~= State.originalFire then
+                pcall(function() B.Fire = State.originalFire end)
+            end
         end
     end
 
@@ -314,12 +322,13 @@ local function Cleanup()
         end
     end
 
-    cleardrawcache()
+    if type(cleardrawcache) == "function" then pcall(cleardrawcache) end
 
     State.equipAnywhere          = false
     State.triggerbotShooting     = false
     State.AimbotActive           = false
     State.allFireModes           = false
+    State.NoMuzzleFlash          = false
     State.GlobalFlinchMod        = 1
     State.vehicleModsEnabled     = false
     State.instantReloadEnabled   = false
@@ -329,22 +338,33 @@ local function Cleanup()
     State.CurrentTarget          = nil
     State.CurrentTargetPart      = nil
     State.CurrentTargetScreenPos = nil
-    State.noRecoilWatchdog       = false
 
     Ctx.Combat.applyNoMuzzleFlash(false)
     Ctx.Combat.applyNoRecoil(0)
     Ctx.Combat.applyNoSpread(false)
     Ctx.Misc.setNoFootsteps(false)
     Ctx.Misc.applyNoSprintPenalty(false)
+    if Ctx.Misc.applyCustomFOV then pcall(Ctx.Misc.applyCustomFOV, false) end
     Ctx.World.setSkyboxEnabled(false)
     Ctx.World.setRemoveClouds(false)
     Ctx.World.applyNoDamageTint(false)
+    if Ctx.World.toggleRemoveTrees   then pcall(Ctx.World.toggleRemoveTrees, false) end
+    if Ctx.World.toggleRemoveFoliage then pcall(Ctx.World.toggleRemoveFoliage, false) end
+    if Ctx.World.toggleRemoveDoors   then pcall(Ctx.World.toggleRemoveDoors, false) end
+    if Ctx.Visuals and Ctx.Visuals.revertAppearance then
+        pcall(Ctx.Visuals.revertAppearance, State.charOriginal)
+        pcall(Ctx.Visuals.revertAppearance, State.gunOriginal)
+    end
+    State.charEnabled = false
+    State.gunEnabled  = false
 
     if State.AR2Lighting and State.originalLightingSetMode then
         pcall(function()
-            if isfunctionhooked(State.AR2Lighting.SetMode) then
+            if type(isfunctionhooked) == "function" and type(restorefunction) == "function"
+                and isfunctionhooked(State.AR2Lighting.SetMode) then
                 restorefunction(State.AR2Lighting.SetMode)
             end
+            State.AR2Lighting.SetMode = State.originalLightingSetMode
         end)
     end
 
@@ -357,6 +377,7 @@ local function Cleanup()
     getgenv().CheatLoaded = nil
 end
 
+getgenv().CheatLoaded = true
 Ctx.UI.SetupUI()
 MainLoop()
 

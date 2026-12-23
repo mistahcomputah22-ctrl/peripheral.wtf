@@ -25,7 +25,9 @@ return function(Ctx)
     local makeText      = Ctx.Visuals.makeText
     local ESP           = Ctx.ESP
     local IsVisible     = ESP.IsVisible
-    local setrenderproperty = setrenderproperty
+    local setrenderproperty = type(setrenderproperty) == "function"
+        and setrenderproperty
+        or function(obj, prop, value) obj[prop] = value end
 
     local BLACK     = RGB(0, 0, 0)
     local TEXT_GREY = RGB(215, 215, 215)
@@ -219,9 +221,11 @@ return function(Ctx)
             pcall(function() obj:Remove() end)
         end
 
-        State.ESPObjects[player]         = nil
-        State.HealthCache[player.UserId] = nil
-        State.WeaponCache[player]        = nil
+        State.ESPObjects[player]              = nil
+        State.HealthCache[player.UserId]      = nil
+        State.WeaponCache[player]             = nil
+        State.VelocityTracker[player.UserId]  = nil
+        State.AR2CharacterCache[player.UserId] = nil
     end
 
     local function SetupChams(player)
@@ -364,7 +368,19 @@ return function(Ctx)
 
     local function rebuildAR2CharacterCache()
         table.clear(State.AR2CharacterCache)
-        for _, obj in next, filtergc("table", { Keys = { "UserId", "Health", "IsDead" } }) do
+        if type(filtergc) ~= "function" then
+            table.clear(State.HealthCache)
+            return
+        end
+
+        local okGc, objects = pcall(filtergc, "table", { Keys = { "UserId", "Health", "IsDead" } })
+        if not okGc or type(objects) ~= "table" then
+            table.clear(State.HealthCache)
+            return
+        end
+
+        for _, obj in next, objects do
+            if type(obj) ~= "table" then continue end
             local uid     = rawget(obj, "UserId")
             local health  = rawget(obj, "Health")
             local isDead  = rawget(obj, "IsDead")

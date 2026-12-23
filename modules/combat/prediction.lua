@@ -58,17 +58,47 @@ return function(Ctx)
     end
 
     local charToPlayer = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p.Character then charToPlayer[p.Character] = p end
-        p.CharacterAdded:Connect(function(c) charToPlayer[c] = p end)
+    local trackingConns = {}
+
+    local function trackConn(conn)
+        trackingConns[#trackingConns + 1] = conn
+        return conn
     end
-    Players.PlayerAdded:Connect(function(p)
-        p.CharacterAdded:Connect(function(c) charToPlayer[c] = p end)
-    end)
-    Players.PlayerRemoving:Connect(function(p)
-        if p.Character then charToPlayer[p.Character] = nil end
+
+    local function clearPlayerChars(player, keepChar)
+        for char, owner in pairs(charToPlayer) do
+            if owner == player and char ~= keepChar then
+                charToPlayer[char] = nil
+            end
+        end
+    end
+
+    local function watchPlayer(p)
+        if p.Character then charToPlayer[p.Character] = p end
+        trackConn(p.CharacterAdded:Connect(function(c)
+            clearPlayerChars(p, c)
+            charToPlayer[c] = p
+        end))
+        trackConn(p.CharacterRemoving:Connect(function(c)
+            charToPlayer[c] = nil
+        end))
+    end
+
+    for _, p in ipairs(Players:GetPlayers()) do watchPlayer(p) end
+    trackConn(Players.PlayerAdded:Connect(watchPlayer))
+    trackConn(Players.PlayerRemoving:Connect(function(p)
+        clearPlayerChars(p, nil)
         State.VelocityTracker[p.UserId] = nil
-    end)
+        State.Prediction:remove(p)
+    end))
+
+    local function cleanupPredictionTracking()
+        for _, conn in ipairs(trackingConns) do
+            pcall(function() conn:Disconnect() end)
+        end
+        table.clear(trackingConns)
+        table.clear(charToPlayer)
+    end
 
     local function updateVelocityTracker()
         -- The tracker only feeds aimbot/silent-aim velocity prediction; skip
@@ -154,7 +184,8 @@ return function(Ctx)
         return t and t.strafeDetected or false
     end
 
-    Combat.velTrackerConn      = velTrackerConn
-    Combat.getSmoothedVelocity = getSmoothedVelocity
-    Combat.isStrafing          = isStrafing
+    Combat.velTrackerConn        = velTrackerConn
+    Combat.getSmoothedVelocity   = getSmoothedVelocity
+    Combat.isStrafing            = isStrafing
+    Combat.cleanupPrediction     = cleanupPredictionTracking
 end

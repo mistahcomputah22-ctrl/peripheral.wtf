@@ -69,11 +69,16 @@ return function(Ctx)
         return V2(p.X, p.Y), vis and z > 0, z
     end
 
+    local setRenderProperty = type(setrenderproperty) == "function"
+        and setrenderproperty
+        or function(obj, prop, value) obj[prop] = value end
+    local isRenderObj = type(isrenderobj) == "function" and isrenderobj or nil
+
     local function applyProps(obj, props)
-        local isRender = isrenderobj(obj)
+        local isRender = isRenderObj ~= nil and isRenderObj(obj)
         for k, v in pairs(props) do
             if isRender then
-                setrenderproperty(obj, k, v)
+                setRenderProperty(obj, k, v)
             else
                 obj[k] = v
             end

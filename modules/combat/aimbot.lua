@@ -3,6 +3,7 @@
 
 return function(Ctx)
     local Services         = Ctx.Services
+    local ReplicatedStorage = Services.ReplicatedStorage
     local LocalPlayer      = Services.LocalPlayer
     local clamp            = Ctx.Math.clamp
     local huge             = Ctx.Math.huge
@@ -17,6 +18,7 @@ return function(Ctx)
     local IsTeammate       = Ctx.ESP.IsTeammate
     local IsVisible        = Ctx.ESP.IsVisible
     local FetchPlayerClass = Ctx.Misc.FetchPlayerClass
+    local getPlayerChar    = Ctx.Misc.getPlayerChar
     local Combat           = Ctx.Combat
 
     local _resolveTargetRP = RaycastParams.new()
@@ -24,8 +26,100 @@ return function(Ctx)
 
     local _resolveFilter = { false, false }
     local ABS_GRAV = mabs(Constants.projectile_grav)
+
+    local function getMouseSensitivity()
+        local ok, value = pcall(function()
+            return UserSettings().GameSettings.MouseSensitivity
+        end)
+        if ok and type(value) == "number" and value > 0 then return value end
+        return nil
+    end
+
+    local function getCurrentChar()
+        local pc = State.PlayerClass
+        if pc and pc.Character then return pc.Character end
+        if type(getPlayerChar) == "function" then
+            local ok, char = pcall(getPlayerChar)
+            if ok then return char end
+        end
+        return nil
+    end
+
+    local function getCameraInstance()
+        local cam = State.cameraInstance
+        if cam and cam.Instance then return cam.Instance end
+        local ok, Cameras = pcall(require, ReplicatedStorage.Client.Libraries.Cameras)
+        if ok and Cameras then
+            local ok2, charCam = pcall(function() return Cameras:GetCamera("Character") end)
+            if ok2 and charCam and charCam.Instance then
+                State.cameraInstance = charCam
+                return charCam.Instance
+            end
+        end
+        return Services.Camera
+    end
+
+    local function getZoomMultiplier()
+        local char = getCurrentChar()
+        if not char or not char.Zooming then return 1 end
+        local camera = getCameraInstance()
+        if not camera then return 1 end
+        local ok, fov = pcall(function() return camera.FieldOfView end)
+        if not ok or type(fov) ~= "number" then return 1 end
+        return math.clamp(math.tan(math.rad(fov)) / 2.7474774194546216, 0.2, 1)
+    end
+
+    local keybindsModule
+    local function getAimSpeedFraction()
+        local char = getCurrentChar()
+        if not char or not char.Zooming then return 1 end
+
+        if keybindsModule == nil then
+            local ok, mod = pcall(require, ReplicatedStorage.Client.Configs.Keybinds)
+            keybindsModule = (ok and mod) or false
+        end
+        if not keybindsModule then return 1 end
+
+        local ok, bind = pcall(function()
+            return keybindsModule:GetBind("Aim Down Sights")
+        end)
+        if not ok or type(bind) ~= "table" then return 1 end
+
+        local setting = bind["First Person Aim Speed"]
+        local value = type(setting) == "table" and setting.Value or setting
+        if type(value) ~= "number" or value <= 0 then return 1 end
+        return math.clamp(value / 100, 0.05, 1)
+    end
+
+    -- AR2 rotates the camera by 0.2 degrees per mouse pixel scaled by the
+    -- user's sensitivity, aimed zoom and ADS aim speed. Convert an angular
+    -- delta into the raw mousemoverel value that produces it (same formula
+    -- ARS.RED's working aimbot uses).
+    local function mouseMoveRad(x, y)
+        if type(mousemoverel) ~= "function" then return false end
+        local sensitivity = getMouseSensitivity()
+        if not sensitivity then return false end
+        local rad       = math.rad(0.2)
+        local zoom      = getZoomMultiplier()
+        local aimSpeed  = getAimSpeedFraction()
+        local fracX     = (x / rad) / zoom / aimSpeed
+        local fracY     = (y / rad) / zoom / aimSpeed
+        pcall(mousemoverel, -fracX / sensitivity, -fracY / sensitivity)
+        return true
+    end
+
     local function ResolveTargetPart(data, origin)
         if not data.Character then return data.Head end
+
+        local priority = globals.Aimbot.Priority
+        local preferred = priority and priority[1]
+        if preferred == "Head" and data.Head then return data.Head end
+        if preferred == "HumanoidRootPart" and data.Root then return data.Root end
+        if type(preferred) == "string" then
+            local chosen = data.Character:FindFirstChild(preferred)
+            if chosen and chosen:IsA("BasePart") then return chosen end
+        end
+
         origin = origin or Services.Camera.CFrame.Position
         local rp = _resolveTargetRP
         _resolveFilter[1] = LocalPlayer.Character
@@ -115,25 +209,32 @@ return function(Ctx)
 
         if State.CurrentTarget and State.CurrentTargetPart then
             local data = State.ESPObjects[State.CurrentTarget]
-            if data and data.Character and data.Character.Parent
-                and compareinstances(data.Character, data.Character) then
-                if not State.CurrentTargetPart:IsDescendantOf(data.Character) then
+            if IsValidESPTarget(State.CurrentTarget, data) then
+                local aim = globals.Aimbot
+                local preferred = aim.Priority and aim.Priority[1]
+                local needResolve = not State.CurrentTargetPart:IsDescendantOf(data.Character)
+                if not needResolve and preferred == "Head" and data.Head
+                    and State.CurrentTargetPart ~= data.Head then
+                    needResolve = true
+                elseif not needResolve and preferred == "HumanoidRootPart" and data.Root
+                    and State.CurrentTargetPart ~= data.Root then
+                    needResolve = true
+                end
+                if needResolve then
                     State.CurrentTargetPart = ResolveTargetPart(data, camPos)
                 end
                 local part = State.CurrentTargetPart
-                if part and data.Humanoid and data.Humanoid.Health > 0
-                    and (not globals.Aimbot.TeamCheck or not IsTeammate(State.CurrentTarget)) then
+                if part and part.Parent then
                     local pos = part.Position
                     local screenPos, onScreen = WorldToScreen(pos)
                     if onScreen then
-                        local aim = globals.Aimbot
                         local dx, dy = screenPos.X - mousePos.X, screenPos.Y - mousePos.Y
                         local inFOV = aim.Mode == "FOV" and (dx * dx + dy * dy) <= aim.FOV * aim.FOV
                         local ddx, ddy, ddz = pos.X - camPos.X, pos.Y - camPos.Y, pos.Z - camPos.Z
                         local inDist = aim.Mode ~= "FOV"
                             and (ddx * ddx + ddy * ddy + ddz * ddz) <= globals.ESP.MaxDistance * globals.ESP.MaxDistance
                         local visible = globals.Wallbang.Enabled or not aim.VisibleOnly
-                            or IsVisible(part, data.Character, camPos)
+                            or IsVisible(part, data.Character, camPos, true)
                         if (inFOV or inDist) and visible then
                             State.CurrentTargetScreenPos = V2(screenPos.X, screenPos.Y)
                             return State.CurrentTarget, part
@@ -148,18 +249,28 @@ return function(Ctx)
     end
 
     local function AimAt(targetPosition, mousePos)
-        if not State.CurrentTargetScreenPos then return end
+        local target = State.CurrentTarget
+        if not target or not targetPosition then return end
 
-        if globals.Aimbot.Prediction and State.CurrentTarget then
-            local vel = Combat.getSmoothedVelocity(State.CurrentTarget)
-            if Combat.isStrafing(State.CurrentTarget) then vel = V3(0, vel.Y, 0) end
+        local Camera = Services.Camera
+        if not Camera then return end
+        local camCFrame = Camera.CFrame
+        local origin    = camCFrame.Position
+        local aim       = globals.Aimbot
 
-            local origin      = Services.Camera.CFrame.Position
-            local ox, oy, oz  = origin.X, origin.Y, origin.Z
-            local tx, ty, tz  = targetPosition.X, targetPosition.Y, targetPosition.Z
-            local vx, vy, vz  = vel.X, vel.Y, vel.Z
-            local speed       = State.bulletSpeed
-            local halfG       = 0.5 * ABS_GRAV
+        local finalPos = targetPosition
+        local usePred  = aim.Prediction
+        local useDrop  = globals.BulletDropEnabled
+
+        if usePred or useDrop then
+            local vel = usePred and Combat.getSmoothedVelocity(target) or V3(0, 0, 0)
+            if usePred and Combat.isStrafing(target) then vel = V3(0, vel.Y, 0) end
+
+            local ox, oy, oz = origin.X, origin.Y, origin.Z
+            local tx, ty, tz = finalPos.X, finalPos.Y, finalPos.Z
+            local vx, vy, vz = vel.X, vel.Y, vel.Z
+            local speed      = (State.bulletSpeed and State.bulletSpeed > 100) and State.bulletSpeed or 4700
+            local halfG      = useDrop and (0.5 * ABS_GRAV) or 0
 
             local dx, dy, dz = tx - ox, ty - oy, tz - oz
             local t = msqrt(dx * dx + dy * dy + dz * dz) / speed
@@ -174,26 +285,46 @@ return function(Ctx)
                 t = newT
             end
 
-            local finalPos = V3(
+            finalPos = V3(
                 tx + vx * t,
                 ty + vy * t + halfG * t * t,
                 tz + vz * t
             )
-            local screenPos, onScreen = WorldToScreen(finalPos)
-            if onScreen then State.CurrentTargetScreenPos = V2(screenPos.X, screenPos.Y) end
         end
 
-        local delta = State.CurrentTargetScreenPos - mousePos
-        if delta.Magnitude < 1 then return end
+        -- Keep the snap-line endpoint in sync with the predicted aim point.
+        local screenPos, onScreen = WorldToScreen(finalPos)
+        State.CurrentTargetScreenPos = onScreen and V2(screenPos.X, screenPos.Y) or nil
 
-        local t          = clamp(globals.Aimbot.Sensitivity / 100, 0.01, 1.0)
-        local ease       = 1 - math.pow(1 - t, 3)
-        local maxStep    = t * 22
-        local moveAmount = delta * ease
-        if moveAmount.Magnitude > maxStep then moveAmount = moveAmount.Unit * maxStep end
+        local dx, dy, dz = finalPos.X - origin.X, finalPos.Y - origin.Y, finalPos.Z - origin.Z
+        local distSq = dx * dx + dy * dy + dz * dz
+        if distSq < 0.01 then return end
+
+        local goalCFrame = CFrame.lookAt(origin, finalPos)
+        local goalPitch, goalYaw = goalCFrame:ToOrientation()
+        local currPitch, currYaw = camCFrame:ToOrientation()
+
+        local deltaYaw = goalYaw - currYaw
+        deltaYaw = (deltaYaw + math.pi) % (math.pi * 2) - math.pi
+        local deltaPitch = goalPitch - currPitch
+
+        local sensitivity = clamp((tonumber(aim.Sensitivity) or 50) / 100, 0, 1)
+        local ease        = 1 - math.pow(1 - clamp(sensitivity, 0.01, 1), 3)
+        local stepYaw     = deltaYaw * ease
+        local stepPitch   = deltaPitch * ease
+
+        local stepMag = msqrt(stepYaw * stepYaw + stepPitch * stepPitch)
+        if stepMag < 0.00005 then return end
+
+        local maxStep = math.rad(3 + sensitivity * 15)
+        if stepMag > maxStep then
+            local scale = maxStep / stepMag
+            stepYaw   *= scale
+            stepPitch *= scale
+        end
+
+        mouseMoveRad(stepYaw, stepPitch)
     end
-
-    local ReplicatedStorage = Services.ReplicatedStorage
 
     local function getTriggerClass()
         local cls = FetchPlayerClass()

@@ -11,6 +11,9 @@ return function(Ctx)
     local globals          = Ctx.globals
     local applyProps       = Ctx.Utils.applyProps
     local Visuals          = Ctx.Visuals
+    local setrenderproperty = type(setrenderproperty) == "function"
+        and setrenderproperty
+        or function(obj, prop, value) obj[prop] = value end
 
     local function makeLine(zindex)
         local l = Drawing.new("Line")

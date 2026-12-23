@@ -16,7 +16,13 @@ return function(Ctx)
     local WorldToScreen = Ctx.Utils.WorldToScreen
     local applyProps    = Ctx.Utils.applyProps
     local ESP           = Ctx.ESP
-    local setrenderproperty = setrenderproperty
+    local setrenderproperty = type(setrenderproperty) == "function"
+        and setrenderproperty
+        or function(obj, prop, value) obj[prop] = value end
+
+    local worldESPStopped = false
+    local corpseConns = {}
+    local worldConns = {}
 
     local function makeLabel(size, zindex)
         local t = Drawing.new("Text")
@@ -86,22 +92,29 @@ return function(Ctx)
 
     local corpseListenerInstalled = false
     local function setupCorpseListener()
-        if corpseListenerInstalled then return end
+        if corpseListenerInstalled or worldESPStopped then return end
         local corps = Workspace:FindFirstChild("Corpses")
         if not corps then return end
         corpseListenerInstalled = true
         for _, corpse in ipairs(corps:GetChildren()) do addCorpseESP(corpse) end
-        corps.ChildAdded:Connect(addCorpseESP)
-        corps.ChildRemoved:Connect(RemoveCorpseESP)
-        corps.AncestryChanged:Connect(function()
-            if not corps.Parent then corpseListenerInstalled = false end
+        for _, conn in ipairs(corpseConns) do pcall(function() conn:Disconnect() end) end
+        table.clear(corpseConns)
+        corpseConns[#corpseConns + 1] = corps.ChildAdded:Connect(addCorpseESP)
+        corpseConns[#corpseConns + 1] = corps.ChildRemoved:Connect(RemoveCorpseESP)
+        corpseConns[#corpseConns + 1] = corps.AncestryChanged:Connect(function()
+            if not corps.Parent then
+                corpseListenerInstalled = false
+                for _, conn in ipairs(corpseConns) do pcall(function() conn:Disconnect() end) end
+                table.clear(corpseConns)
+            end
         end)
     end
 
-    Workspace.ChildAdded:Connect(function(child)
+    worldConns[#worldConns + 1] = Workspace.ChildAdded:Connect(function(child)
+        if worldESPStopped then return end
         if child.Name == "Corpses" then
             task.wait(0.1)
-            setupCorpseListener()
+            if not worldESPStopped then setupCorpseListener() end
         end
     end)
     setupCorpseListener()
@@ -115,6 +128,7 @@ return function(Ctx)
     end
 
     local function createVehicleESP(vehicle)
+        if worldESPStopped then return end
         if State.VehicleESPObjects[vehicle] then return end
         local draw = applyProps(Drawing.new("Text"), {
             Size         = 14,
@@ -149,6 +163,7 @@ return function(Ctx)
     end
 
     local function initVehicleESP()
+        if worldESPStopped then return end
         local vehicles = Workspace:FindFirstChild("Vehicles")
         if not vehicles then return end
 
@@ -170,16 +185,21 @@ return function(Ctx)
         local attempts = 0
         repeat
             task.wait(1)
+            if worldESPStopped then break end
             attempts += 1
             if Workspace:FindFirstChild("Vehicles") then initVehicleESP(); break end
         until attempts >= 30
     end)
 
-    Workspace.ChildAdded:Connect(function(child)
-        if child.Name == "Vehicles" then task.wait(0.1); initVehicleESP() end
+    worldConns[#worldConns + 1] = Workspace.ChildAdded:Connect(function(child)
+        if worldESPStopped then return end
+        if child.Name == "Vehicles" then
+            task.wait(0.1)
+            if not worldESPStopped then initVehicleESP() end
+        end
     end)
 
-    Workspace.ChildRemoved:Connect(function(child)
+    worldConns[#worldConns + 1] = Workspace.ChildRemoved:Connect(function(child)
         if child.Name == "Vehicles" then
             destroyAllVehicleESPs()
             for _, conn in ipairs(State.vehicleESPConns) do pcall(function() conn:Disconnect() end) end
@@ -187,9 +207,27 @@ return function(Ctx)
         end
     end)
 
+    local function cleanupWorldESP()
+        worldESPStopped = true
+        destroyAllVehicleESPs()
+        for _, conn in ipairs(State.vehicleESPConns) do pcall(function() conn:Disconnect() end) end
+        table.clear(State.vehicleESPConns)
+        for corpse in pairs(State.CorpseESP) do RemoveCorpseESP(corpse) end
+        for _, conn in ipairs(corpseConns) do pcall(function() conn:Disconnect() end) end
+        table.clear(corpseConns)
+        corpseListenerInstalled = false
+        for _, conn in ipairs(worldConns) do pcall(function() conn:Disconnect() end) end
+        table.clear(worldConns)
+        if State.CorpseContainer and State.CorpseContainer.Parent then
+            pcall(function() State.CorpseContainer:Destroy() end)
+        end
+        State.CorpseContainer = nil
+    end
+
     local vehicleHidden = false
     local corpseHidden  = false
     local function renderWorldESP()
+        if worldESPStopped then return end
         if not globals.VehicleESP.Enabled and not globals.Corpse.Enabled
             and vehicleHidden and corpseHidden then
             return
@@ -328,4 +366,5 @@ return function(Ctx)
     ESP.initVehicleESP        = initVehicleESP
     ESP.destroyAllVehicleESPs = destroyAllVehicleESPs
     ESP.renderWorldESP        = renderWorldESP
+    ESP.cleanupWorldESP       = cleanupWorldESP
 end
