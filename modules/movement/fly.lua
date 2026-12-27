@@ -35,6 +35,13 @@ return function(Ctx)
         local char = LocalPlayer.Character
         if not char or not char.Parent then return nil end
 
+        -- Fast path: the active character is still the live one; skip the
+        -- per-frame child lookups and reuse the cached humanoid/root.
+        if char == activeChar and activeHum and activeHum.Parent
+            and activeHrp and activeHrp.Parent and activeHum.Health > 0 then
+            return char, activeHum, activeHrp
+        end
+
         local hum = char:FindFirstChildOfClass("Humanoid")
         local hrp = char:FindFirstChild("HumanoidRootPart")
         if not hum or not hrp or hum.Health <= 0 then return nil end

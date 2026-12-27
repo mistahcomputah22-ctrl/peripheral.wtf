@@ -75,6 +75,7 @@ local MODULES = {
     "core/constants.lua",
     "core/state.lua",
     "core/network.lua",
+    "core/reflection.lua",
     "modules/world/environment.lua",
     "modules/world/wallbang.lua",
     "modules/visuals/drawings.lua",
@@ -88,6 +89,7 @@ local MODULES = {
     "modules/combat/prediction.lua",
     "modules/combat/silent_aim.lua",
     "modules/combat/weapon_mods.lua",
+    "modules/combat/no_recoil.lua",
     "modules/combat/aimbot.lua",
     "ui/setup.lua",
 }
@@ -119,6 +121,7 @@ local fovVisible  = false
 local fovRadius   = nil
 local fovColor    = nil
 local snapVisible = false
+local snapColor   = nil
 local snapScanNext = 0
 
 local function MainLoop()
@@ -179,15 +182,16 @@ local function MainLoop()
 
         -- Snap lines follow the first player acquired inside the FOV and keep
         -- that target until it leaves/dead. No aim key required. While not
-        -- aiming, rescan at 30 Hz so always-on lines do not re-raycast the
-        -- whole lobby every frame; the latched target's screen position is
-        -- still refreshed cheaply each frame.
+        -- aiming, rescan at 10 Hz — acquisition does not need 30 Hz — so
+        -- always-on lines do not re-raycast the whole lobby every frame; the
+        -- latched target's screen position is still refreshed cheaply each
+        -- frame.
         local scanTargets = aimActive
         if snapLines and not aimActive then
             local now = tick()
             if now >= snapScanNext then
                 scanTargets = true
-                snapScanNext = now + 0.033
+                snapScanNext = now + 0.1
             end
         end
 
@@ -202,13 +206,16 @@ local function MainLoop()
                 end
             elseif snapLines and State.CurrentTargetPart and State.CurrentTargetPart.Parent then
                 local screenPos, onScreen = WorldToScreen(State.CurrentTargetPart.Position)
-                State.CurrentTargetScreenPos = onScreen and V2(screenPos.X, screenPos.Y) or nil
+                State.CurrentTargetScreenPos = onScreen and screenPos or nil
             end
 
             if snapLines and State.CurrentTarget and State.CurrentTargetPart and State.CurrentTargetScreenPos then
                 setRenderProperty(State.SnapLine, "From",  mousePos)
                 setRenderProperty(State.SnapLine, "To",    State.CurrentTargetScreenPos)
-                setRenderProperty(State.SnapLine, "Color", globals.Aimbot.SnapLineColor)
+                if snapColor ~= globals.Aimbot.SnapLineColor then
+                    snapColor = globals.Aimbot.SnapLineColor
+                    setRenderProperty(State.SnapLine, "Color", snapColor)
+                end
                 if not snapVisible then
                     snapVisible = true
                     setRenderProperty(State.SnapLine, "Visible", true)
@@ -222,7 +229,13 @@ local function MainLoop()
             setRenderProperty(State.SnapLine, "Visible", false)
         end
 
-        Ctx.Combat.RunTriggerbot(mousePos, Camera.CFrame.Position)
+        -- camPos is only consumed by the scan; skip the CFrame read when the
+        -- triggerbot is off (the call itself must still run so a mid-fire
+        -- disable releases the trigger).
+        Ctx.Combat.RunTriggerbot(
+            mousePos,
+            globals.Triggerbot.Enabled and Camera.CFrame.Position or nil
+        )
 
         State.FrameCounter += 1
         if (tick() - State.FrameTimer) >= 1 then
@@ -271,6 +284,7 @@ local function Cleanup()
     if State.Connections.charAppearedConn   then State.Connections.charAppearedConn:Disconnect() end
     if State.Connections.charGunConn        then State.Connections.charGunConn:Disconnect() end
     if State.Connections.charClassConn      then State.Connections.charClassConn:Disconnect() end
+    if State.Connections.charEquipResetConn then State.Connections.charEquipResetConn:Disconnect() end
     if State.Connections.fireModeEquipConn  then State.Connections.fireModeEquipConn:Disconnect() end
     if State.fireModeEquipConn              then State.fireModeEquipConn:Disconnect() end
     if State.allFireModesConn               then State.allFireModesConn:Disconnect() end
@@ -327,6 +341,9 @@ local function Cleanup()
     State.equipAnywhere          = false
     State.triggerbotShooting     = false
     State.AimbotActive           = false
+    if Ctx.Combat.applyAllFireModes then
+        pcall(Ctx.Combat.applyAllFireModes, false)
+    end
     State.allFireModes           = false
     State.NoMuzzleFlash          = false
     State.GlobalFlinchMod        = 1
@@ -340,7 +357,11 @@ local function Cleanup()
     State.CurrentTargetScreenPos = nil
 
     Ctx.Combat.applyNoMuzzleFlash(false)
-    Ctx.Combat.applyNoRecoil(0)
+    if Ctx.Combat.cleanupNoRecoil then
+        pcall(Ctx.Combat.cleanupNoRecoil)
+    else
+        pcall(Ctx.Combat.applyNoRecoil, 0)
+    end
     Ctx.Combat.applyNoSpread(false)
     Ctx.Misc.setNoFootsteps(false)
     Ctx.Misc.applyNoSprintPenalty(false)

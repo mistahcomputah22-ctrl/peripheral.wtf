@@ -1,0 +1,7 @@
+local H = require("./harness")
+local S = require("./support")
+local env = H.newEnv()
+local Ctx = S.newCtx(env)
+print("ctx ok", type(Ctx.Services), type(Ctx.Combat))
+S.loadAll(Ctx)
+print("loadAll ok", type(Ctx.Combat.applyNoRecoil), type(Ctx.World), type(Ctx.ESP))

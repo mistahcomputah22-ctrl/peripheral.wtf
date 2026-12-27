@@ -12,6 +12,7 @@ return function(Ctx)
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Combat      = Ctx.Combat
+    local ZERO        = V3(0, 0, 0)
 
     function State.Prediction:setEnabled(enabled)
         if State.Connections.predConn then
@@ -25,7 +26,7 @@ return function(Ctx)
                 local charFolder = Workspace:FindFirstChild("Characters")
                 local char = (charFolder and charFolder:FindFirstChild(obj.Name)) or obj.Character
                 if not char or not char.PrimaryPart then
-                    data.Velocity     = Vector3.zero
+                    data.Velocity     = ZERO
                     data.LastPosition = nil
                     data.Position     = nil
                     continue
@@ -45,7 +46,7 @@ return function(Ctx)
     end
 
     function State.Prediction:add(obj)
-        State.Prediction.Players[obj] = { Velocity = Vector3.zero }
+        State.Prediction.Players[obj] = { Velocity = ZERO }
     end
 
     function State.Prediction:remove(obj)
@@ -54,11 +55,25 @@ return function(Ctx)
 
     function State.Prediction:velocity(obj)
         local d = State.Prediction.Players[obj]
-        return d and d.Velocity or Vector3.zero
+        return d and d.Velocity or ZERO
     end
 
     local charToPlayer = {}
+    -- Per-character HRP cache so the heartbeat loop does not FindFirstChild
+    -- into every model every frame. Weak keys let removed characters GC.
+    local hrpCache = setmetatable({}, { __mode = "k" })
     local trackingConns = {}
+
+    -- Cached "Characters" folder; only re-searched when the cached reference
+    -- is nil or has been unparented (map load / respawn edge cases).
+    local charsFolder = Workspace:FindFirstChild("Characters")
+    local function getCharsFolder()
+        local folder = charsFolder
+        if folder and folder.Parent then return folder end
+        folder = Workspace:FindFirstChild("Characters")
+        charsFolder = folder
+        return folder
+    end
 
     local function trackConn(conn)
         trackingConns[#trackingConns + 1] = conn
@@ -98,6 +113,7 @@ return function(Ctx)
         end
         table.clear(trackingConns)
         table.clear(charToPlayer)
+        table.clear(hrpCache)
     end
 
     local function updateVelocityTracker()
@@ -107,13 +123,17 @@ return function(Ctx)
             and (State.perfectSilentAim or globals.PredictionEnabled)
         if not globals.Aimbot.Prediction and not silentPred then return end
 
-        local chars = Workspace:FindFirstChild("Characters")
+        local chars = getCharsFolder()
         if not chars then return end
 
         for _, model in ipairs(chars:GetChildren()) do
             local player = charToPlayer[model]
             if not player or player == LocalPlayer then continue end
-            local hrp = model:FindFirstChild("HumanoidRootPart")
+            local hrp = hrpCache[model]
+            if hrp == nil or hrp.Parent ~= model then
+                hrp = model:FindFirstChild("HumanoidRootPart")
+                hrpCache[model] = hrp
+            end
             if not hrp then continue end
 
             local uid = player.UserId

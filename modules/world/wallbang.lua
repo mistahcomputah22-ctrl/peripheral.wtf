@@ -7,10 +7,17 @@ return function(Ctx)
     local World             = Ctx.World
 
     local function isCharacterPart(part)
+        -- Humanoids only ever live in Models; checking IsA("Model") first
+        -- avoids a child-scan on every ancestor. Depth-capped: character
+        -- models sit a few levels under workspace at most.
         local node = part.Parent
-        while node do
-            if node:FindFirstChildOfClass("Humanoid") then return true end
+        local depth = 0
+        while node and depth < 8 do
+            if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then
+                return true
+            end
             node = node.Parent
+            depth = depth + 1
         end
         return false
     end

@@ -6,6 +6,7 @@ return function(Ctx)
     local Lighting          = Services.Lighting
     local RunService        = Services.RunService
     local ReplicatedStorage = Services.ReplicatedStorage
+    local Workspace         = Services.Workspace
     local RGB               = Ctx.Math.RGB
     local State             = Ctx.State
     local globals           = Ctx.globals
@@ -13,18 +14,35 @@ return function(Ctx)
 
     local applyLighting
 
+    local WHITE = RGB(255, 255, 255)
+
     -- Snapshot the atmosphere the first time we touch it so toggling all
-    -- lighting options back off restores the map's original haze.
+    -- lighting options back off restores the map's original haze. The
+    -- reference itself is cached; a stale one (map swap) is detected by the
+    -- cheap .Parent check instead of a FindFirstChildOfClass scan per pass.
     local atmosphereSnapshot = nil
+    local cachedAtmosphere = nil
+    local function snapshotAtmosphere(atmo)
+        atmosphereSnapshot = {
+            Density = atmo.Density,
+            Offset  = atmo.Offset,
+            Haze    = atmo.Haze,
+            Glare   = atmo.Glare,
+        }
+    end
+
     local function getAtmosphere()
-        local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
+        local atmo = cachedAtmosphere
+        if atmo and atmo.Parent == Lighting then
+            if not atmosphereSnapshot then
+                snapshotAtmosphere(atmo)
+            end
+            return atmo
+        end
+        atmo = Lighting:FindFirstChildOfClass("Atmosphere")
+        cachedAtmosphere = atmo
         if atmo and not atmosphereSnapshot then
-            atmosphereSnapshot = {
-                Density = atmo.Density,
-                Offset  = atmo.Offset,
-                Haze    = atmo.Haze,
-                Glare   = atmo.Glare,
-            }
+            snapshotAtmosphere(atmo)
         end
         return atmo
     end
@@ -32,16 +50,54 @@ return function(Ctx)
     local function rawIndex(inst, prop) return inst[prop] end
     local function rawSet(inst, prop, value) inst[prop] = value end
 
+    -- Shadow-value cache: after a write we trust our own value for
+    -- VERIFY_INTERVAL and skip the per-frame property read entirely; on
+    -- expiry one real read confirms the game has not overwritten the
+    -- property behind our back (AR2's controller does on mode changes).
+    local VERIFY_INTERVAL = 0.25
+    local shadowProps = setmetatable({}, { __mode = "k" })
+
     local function setProp(inst, prop, value)
+        local shadow = shadowProps[inst]
+        local entry = shadow and shadow[prop]
+        local now = tick()
+
+        if entry and entry.value == value
+            and (now - entry.verifiedAt) < VERIFY_INTERVAL then
+            return
+        end
+
         local ok, current = pcall(rawIndex, inst, prop)
-        if ok and current ~= value then
+        if not ok then return end
+
+        if not shadow then
+            shadow = {}
+            shadowProps[inst] = shadow
+        end
+        shadow[prop] = { value = value, verifiedAt = now }
+
+        if current ~= value then
             pcall(rawSet, inst, prop, value)
         end
     end
 
+    local damageFadeOriginal = setmetatable({}, { __mode = "k" })
+
     local function applyNoDamageTint(enabled)
-        local damageFade = Lighting:FindFirstChild("DamageFade")
-        if damageFade then damageFade.Enabled = not enabled end
+        if enabled then
+            local damageFade = Lighting:FindFirstChild("DamageFade")
+            if not damageFade then return end
+            if damageFadeOriginal[damageFade] == nil then
+                local ok, original = pcall(function() return damageFade.Enabled end)
+                damageFadeOriginal[damageFade] = ok and original or true
+            end
+            damageFade.Enabled = false
+        else
+            for damageFade, original in pairs(damageFadeOriginal) do
+                pcall(function() damageFade.Enabled = original end)
+                damageFadeOriginal[damageFade] = nil
+            end
+        end
     end
 
     local Skybox = Instance.new("Sky")
@@ -109,25 +165,68 @@ return function(Ctx)
         if applyLighting then applyLighting() end
     end
 
+    local cloudOriginal = setmetatable({}, { __mode = "k" })
+
     local function setRemoveClouds(enabled)
-        local terrain = workspace:FindFirstChildOfClass("Terrain")
-        if not terrain then return end
-        local clouds = terrain:FindFirstChildOfClass("Clouds")
-        if clouds then clouds.Enabled = not enabled end
+        if enabled then
+            local terrain = Workspace:FindFirstChildOfClass("Terrain")
+            if not terrain then return end
+            local clouds = terrain:FindFirstChildOfClass("Clouds")
+            if not clouds then return end
+            if cloudOriginal[clouds] == nil then
+                local ok, original = pcall(function() return clouds.Enabled end)
+                cloudOriginal[clouds] = ok and original or true
+            end
+            clouds.Enabled = false
+        else
+            for clouds, original in pairs(cloudOriginal) do
+                pcall(function() clouds.Enabled = original end)
+                cloudOriginal[clouds] = nil
+            end
+        end
+    end
+
+    local hiddenPartOriginal = setmetatable({}, { __mode = "k" })
+
+    local function hideModel(model)
+        for _, part in ipairs(model:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if hiddenPartOriginal[part] == nil then
+                    hiddenPartOriginal[part] = {
+                        transparency = part.LocalTransparencyModifier,
+                        collide      = part.CanCollide,
+                    }
+                end
+                part.LocalTransparencyModifier = 1
+                part.CanCollide                = false
+            end
+        end
+    end
+
+    local function restoreModel(model)
+        for _, part in ipairs(model:GetDescendants()) do
+            if part:IsA("BasePart") then
+                local original = hiddenPartOriginal[part]
+                if original ~= nil then
+                    part.LocalTransparencyModifier = original.transparency
+                    part.CanCollide                = original.collide
+                    hiddenPartOriginal[part]       = nil
+                end
+            end
+        end
     end
 
     local function setModelTransparency(model, value)
-        for _, part in ipairs(model:GetDescendants()) do
-            if part:IsA("BasePart") then
-                part.LocalTransparencyModifier = value
-                part.CanCollide = value < 1
-            end
+        if value and value > 0 then
+            hideModel(model)
+        else
+            restoreModel(model)
         end
     end
 
     local function toggleHideModels(enabled, keywords, cacheKey)
         if enabled then
-            for _, obj in ipairs(workspace:GetDescendants()) do
+            for _, obj in ipairs(Workspace:GetDescendants()) do
                 if obj:IsA("Model") then
                     local name = obj.Name:lower()
                     for _, kw in ipairs(keywords) do
@@ -153,7 +252,7 @@ return function(Ctx)
 
     local function toggleRemoveDoors(enabled)
         if enabled then
-            local elements = workspace:FindFirstChild("Map")
+            local elements = Workspace:FindFirstChild("Map")
             elements = elements and elements:FindFirstChild("Elements")
             if not elements then return end
 
@@ -229,8 +328,8 @@ return function(Ctx)
 
         if fullBright then
             brightness = 2
-            ambient    = RGB(255, 255, 255)
-            outdoor    = RGB(255, 255, 255)
+            ambient    = WHITE
+            outdoor    = WHITE
             shadows    = false
         elseif l.Ambient then
             ambient = l.AmbientColor
@@ -283,8 +382,8 @@ return function(Ctx)
 
         if l.FullBright then
             setProp(Lighting, "Brightness",              2)
-            setProp(Lighting, "Ambient",                 RGB(255, 255, 255))
-            setProp(Lighting, "OutdoorAmbient",          RGB(255, 255, 255))
+            setProp(Lighting, "Ambient",                 WHITE)
+            setProp(Lighting, "OutdoorAmbient",          WHITE)
             setProp(Lighting, "GlobalShadows",           false)
             setProp(Lighting, "EnvironmentDiffuseScale", 1)
             setProp(Lighting, "EnvironmentSpecularScale", 1)

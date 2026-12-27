@@ -27,12 +27,31 @@ return function(Ctx)
     local _resolveFilter = { false, false }
     local ABS_GRAV = mabs(Constants.projectile_grav)
 
+    -- Hoisted, closure-free accessors: these run per frame while aiming, so
+    -- pcall never wraps a freshly built closure. Sensitivity/zoom/ADS speed
+    -- change at human timescales and are cached with a short TTL; the zoom
+    -- and aim-speed caches are keyed to the zooming state so ADS transitions
+    -- always read fresh.
+    local function readSensitivityRaw()
+        return UserSettings().GameSettings.MouseSensitivity
+    end
+
+    local cachedSensitivity
+    local sensitivityReadAt = 0
+
     local function getMouseSensitivity()
-        local ok, value = pcall(function()
-            return UserSettings().GameSettings.MouseSensitivity
-        end)
-        if ok and type(value) == "number" and value > 0 then return value end
-        return nil
+        local now = tick()
+        if cachedSensitivity and now - sensitivityReadAt < 1 then
+            return cachedSensitivity
+        end
+        local ok, value = pcall(readSensitivityRaw)
+        if ok and type(value) == "number" and value > 0 then
+            cachedSensitivity = value
+        else
+            cachedSensitivity = nil
+        end
+        sensitivityReadAt = now
+        return cachedSensitivity
     end
 
     local function getCurrentChar()
@@ -45,12 +64,16 @@ return function(Ctx)
         return nil
     end
 
+    local function getCharCameraRaw(cameras)
+        return cameras:GetCamera("Character")
+    end
+
     local function getCameraInstance()
         local cam = State.cameraInstance
         if cam and cam.Instance then return cam.Instance end
         local ok, Cameras = pcall(require, ReplicatedStorage.Client.Libraries.Cameras)
         if ok and Cameras then
-            local ok2, charCam = pcall(function() return Cameras:GetCamera("Character") end)
+            local ok2, charCam = pcall(getCharCameraRaw, Cameras)
             if ok2 and charCam and charCam.Instance then
                 State.cameraInstance = charCam
                 return charCam.Instance
@@ -59,36 +82,69 @@ return function(Ctx)
         return Services.Camera
     end
 
+    local function readFOVRaw(camera)
+        return camera.FieldOfView
+    end
+
+    local cachedZoom = 1
+    local zoomReadAt = 0
+
     local function getZoomMultiplier()
         local char = getCurrentChar()
         if not char or not char.Zooming then return 1 end
+        local now = tick()
+        if now - zoomReadAt < 0.25 then return cachedZoom end
+        zoomReadAt = now
+
         local camera = getCameraInstance()
-        if not camera then return 1 end
-        local ok, fov = pcall(function() return camera.FieldOfView end)
-        if not ok or type(fov) ~= "number" then return 1 end
-        return math.clamp(math.tan(math.rad(fov)) / 2.7474774194546216, 0.2, 1)
+        if not camera then
+            cachedZoom = 1
+            return 1
+        end
+        local ok, fov = pcall(readFOVRaw, camera)
+        if ok and type(fov) == "number" then
+            cachedZoom = math.clamp(math.tan(math.rad(fov)) / 2.7474774194546216, 0.2, 1)
+        else
+            cachedZoom = 1
+        end
+        return cachedZoom
     end
 
     local keybindsModule
+    local cachedAimSpeed = 1
+    local aimSpeedReadAt = 0
+
+    local function readAimBindRaw()
+        return keybindsModule:GetBind("Aim Down Sights")
+    end
+
     local function getAimSpeedFraction()
         local char = getCurrentChar()
         if not char or not char.Zooming then return 1 end
+        local now = tick()
+        if now - aimSpeedReadAt < 0.25 then return cachedAimSpeed end
+        aimSpeedReadAt = now
 
         if keybindsModule == nil then
             local ok, mod = pcall(require, ReplicatedStorage.Client.Configs.Keybinds)
             keybindsModule = (ok and mod) or false
         end
-        if not keybindsModule then return 1 end
+        if not keybindsModule then
+            cachedAimSpeed = 1
+            return 1
+        end
 
-        local ok, bind = pcall(function()
-            return keybindsModule:GetBind("Aim Down Sights")
-        end)
-        if not ok or type(bind) ~= "table" then return 1 end
-
-        local setting = bind["First Person Aim Speed"]
-        local value = type(setting) == "table" and setting.Value or setting
-        if type(value) ~= "number" or value <= 0 then return 1 end
-        return math.clamp(value / 100, 0.05, 1)
+        local ok, bind = pcall(readAimBindRaw)
+        local speed = 1
+        if ok and type(bind) == "table" then
+            local setting = bind["First Person Aim Speed"]
+            local value = type(setting) == "table" and setting.Value or setting
+            if type(value) == "number" and value > 0 then
+                speed = math.clamp(value / 100, 0.05, 1)
+            end
+        end
+        cachedAimSpeed = speed
+        return speed
     end
 
     -- AR2 rotates the camera by 0.2 degrees per mouse pixel scaled by the
@@ -197,7 +253,7 @@ return function(Ctx)
                 bestMetric    = metric
                 bestTarget    = player
                 bestPart      = part
-                bestScreenPos = V2(screenPos.X, screenPos.Y)
+                bestScreenPos = screenPos
             end
         end
 
@@ -236,7 +292,7 @@ return function(Ctx)
                         local visible = globals.Wallbang.Enabled or not aim.VisibleOnly
                             or IsVisible(part, data.Character, camPos, true)
                         if (inFOV or inDist) and visible then
-                            State.CurrentTargetScreenPos = V2(screenPos.X, screenPos.Y)
+                            State.CurrentTargetScreenPos = screenPos
                             return State.CurrentTarget, part
                         end
                     end
@@ -294,7 +350,7 @@ return function(Ctx)
 
         -- Keep the snap-line endpoint in sync with the predicted aim point.
         local screenPos, onScreen = WorldToScreen(finalPos)
-        State.CurrentTargetScreenPos = onScreen and V2(screenPos.X, screenPos.Y) or nil
+        State.CurrentTargetScreenPos = onScreen and screenPos or nil
 
         local dx, dy, dz = finalPos.X - origin.X, finalPos.Y - origin.Y, finalPos.Z - origin.Z
         local distSq = dx * dx + dy * dy + dz * dz
@@ -350,13 +406,53 @@ return function(Ctx)
         return ok
     end
 
+    -- Fire mode is read per frame by the triggerbot while firing; cache it
+    -- per equipped item with a short TTL so fire-mode unlocks (all fire
+    -- modes) still land within half a second.
+    local fireModeCache = setmetatable({}, { __mode = "k" })
+    local FIRE_MODE_TTL = 0.5
+
     local function getFireMode(cls)
         local item = cls and cls.Character and cls.Character.EquippedItem
-        if not item then return nil end
-        local inner = rawget(item, "__item") or item
-        local mode = rawget(item, "FireMode")
-        if mode == nil and type(inner) == "table" then mode = rawget(inner, "FireMode") end
-        return type(mode) == "string" and mode or nil
+        if type(item) ~= "table" then return nil end
+
+        local now = tick()
+        local entry = fireModeCache[item]
+        if entry and (now - entry.at) < FIRE_MODE_TTL then
+            return entry.mode
+        end
+
+        local okInner, inner = pcall(rawget, item, "__item")
+        if not okInner or type(inner) ~= "table" then
+            local okIndex, indexed = pcall(function() return item.__item end)
+            inner = (okIndex and type(indexed) == "table") and indexed or item
+        end
+
+        local mode
+        local okMode, rawMode = pcall(rawget, item, "FireMode")
+        if (not okMode or rawMode == nil) and type(inner) == "table" and inner ~= item then
+            local okInnerMode, innerMode = pcall(rawget, inner, "FireMode")
+            if okInnerMode then
+                mode = innerMode
+            else
+                local okIndexMode, indexedMode = pcall(function() return inner.FireMode end)
+                if okIndexMode then mode = indexedMode end
+            end
+        elseif not okMode or rawMode == nil then
+            local okIndexMode, indexedMode = pcall(function() return item.FireMode end)
+            if okIndexMode then mode = indexedMode end
+        else
+            mode = rawMode
+        end
+
+        mode = type(mode) == "string" and mode or nil
+        if not entry then
+            entry = { mode = nil, at = 0 }
+            fireModeCache[item] = entry
+        end
+        entry.mode = mode
+        entry.at = now
+        return mode
     end
 
     local function isAutomatic(cls)
@@ -407,9 +503,20 @@ return function(Ctx)
             if not (data.Character and data.Character.Parent and hum and hum.Health > 0) then continue end
             if tb.TeamCheck and IsTeammate(player) then continue end
 
-            local part = data.Character:FindFirstChild(tb.TargetPart)
-                or data.Character:FindFirstChild("HumanoidRootPart")
-            if not part then continue end
+            -- The common TargetParts are cached on the ESP data entry; only
+            -- exotic part names pay a FindFirstChild per frame.
+            local part
+            if tb.TargetPart == "Head" then
+                part = data.Head
+            elseif tb.TargetPart == "HumanoidRootPart" then
+                part = data.Root
+            else
+                part = data.Character:FindFirstChild(tb.TargetPart)
+            end
+            if not part then
+                part = data.Root
+                if not part then continue end
+            end
 
             local pos = part.Position
             local screenPos, onScreen = WorldToScreen(pos)

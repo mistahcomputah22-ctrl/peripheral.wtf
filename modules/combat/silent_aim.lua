@@ -23,11 +23,11 @@ return function(Ctx)
     local IsTeammate       = Ctx.ESP.IsTeammate
     local sendKillSay      = Ctx.Misc.sendKillSay
     local Combat           = Ctx.Combat
-    local getUpvalue       = (debug and debug.getupvalue) or getupvalue
-    local setUpvalue       = (debug and debug.setupvalue) or setupvalue
-    local executorGetInfo  = type(getinfo) == "function" and getinfo or nil
-    local debugGetInfo     = debug and debug.getinfo
-    local debugInfo        = debug and debug.info
+    local Reflection       = Ctx.Reflection
+    if type(Reflection) ~= "table" then
+        error("[peripheral.wtf] core/reflection.lua must load before silent_aim.lua")
+    end
+    local readUpvalue      = Reflection.readUpvalue
 
     local MagicAim    = globals.MagicAim
     local MagicBullet = globals.MagicBullet
@@ -35,7 +35,9 @@ return function(Ctx)
     local originRP = RaycastParams.new()
     originRP.FilterType = Enum.RaycastFilterType.Exclude
     local _originFilter = {}
-    local ORIGIN_RADII  = { 2, 4, 6, 8 }
+    local ORIGIN_RADII  = { 3, 6 }
+    local ORIGIN_STEPS  = 8
+    local TAU           = math.pi * 2
 
     local function findClearOrigin(origin, targetPos, maxRadius, targetChar)
         local rp = originRP
@@ -47,11 +49,13 @@ return function(Ctx)
             return origin, true
         end
 
+        -- 8 yaw steps x 2 radii (17 casts worst case instead of 65).
         local best, bestD = origin, 0
-        for i = 0, 15 do
-            local yaw = (i / 16) * math.pi * 2
+        for i = 0, ORIGIN_STEPS - 1 do
+            local yaw = (i / ORIGIN_STEPS) * TAU
+            local cx, cz = math.cos(yaw), math.sin(yaw)
             for _, r in ipairs(ORIGIN_RADII) do
-                local c   = origin + V3(math.cos(yaw) * r, r * 0.15, math.sin(yaw) * r)
+                local c   = origin + V3(cx * r, r * 0.15, cz * r)
                 local hit = workspace:Raycast(c, targetPos - c, rp)
                 if not hit then return c, true end
                 if hit.Distance > bestD then bestD = hit.Distance; best = c end
@@ -62,6 +66,7 @@ return function(Ctx)
 
     local MAGIC_VIS_PARAMS = RaycastParams.new()
     MAGIC_VIS_PARAMS.FilterType = Enum.RaycastFilterType.Blacklist
+    local _magicVisFilter = {}
 
     local function resolveMagicAim(origin, bulletSpeed)
         if not MagicAim.on then return nil, nil end
@@ -90,7 +95,9 @@ return function(Ctx)
             if dist3D > MagicAim.maxDist then continue end
 
             if MagicAim.visCheck then
-                MAGIC_VIS_PARAMS.FilterDescendantsInstances = { LocalPlayer.Character, model }
+                _magicVisFilter[1] = LocalPlayer.Character
+                _magicVisFilter[2] = model
+                MAGIC_VIS_PARAMS.FilterDescendantsInstances = _magicVisFilter
                 if Workspace:Raycast(camPos, part.Position - camPos, MAGIC_VIS_PARAMS) then continue end
             end
 
@@ -239,14 +246,16 @@ return function(Ctx)
         return bestPart, bestModel, bestPlayer
     end
 
+    local function readAssemblyVelocity(part)
+        return part.AssemblyLinearVelocity
+    end
+
     local function resolveVelocity(player, part, origin, targetPos, bulletSpeed, usePrediction)
         local zero = V3(0, 0, 0)
         if not usePrediction then return zero, zero end
 
         local root = (part.Parent and part.Parent.PrimaryPart) or part
-        local okVelocity, direct = pcall(function()
-            return root.AssemblyLinearVelocity
-        end)
+        local okVelocity, direct = pcall(readAssemblyVelocity, root)
         if not okVelocity or typeof(direct) ~= "Vector3" then direct = nil end
 
         local tr = State.VelocityTracker[player.UserId]
@@ -318,6 +327,7 @@ return function(Ctx)
     local surfaceRP = RaycastParams.new()
     surfaceRP.FilterType = Enum.RaycastFilterType.Exclude
     local _surfaceFilter = {}
+    local _surfaceCands = {}
 
     local function resolveSurfacePoint(origin, predictedPos, part, model)
         _surfaceFilter[1] = LocalPlayer.Character
@@ -332,16 +342,14 @@ return function(Ctx)
         local right, up, look = cf.RightVector, cf.UpVector, cf.LookVector
         local sz = part.Size
         local hx, hy, hz = sz.X * 0.3, sz.Y * 0.4, sz.Z * 0.3
-        local candidates = {
-            predictedPos + up * hy,
-            predictedPos - up * hy,
-            predictedPos + right * hx,
-            predictedPos - right * hx,
-            predictedPos + look * hz,
-            predictedPos - look * hz,
-        }
-        for i = 1, #candidates do
-            local c = candidates[i]
+        _surfaceCands[1] = predictedPos + up * hy
+        _surfaceCands[2] = predictedPos - up * hy
+        _surfaceCands[3] = predictedPos + right * hx
+        _surfaceCands[4] = predictedPos - right * hx
+        _surfaceCands[5] = predictedPos + look * hz
+        _surfaceCands[6] = predictedPos - look * hz
+        for i = 1, 6 do
+            local c = _surfaceCands[i]
             if not Workspace:Raycast(origin, c - origin, surfaceRP) then
                 return c, true
             end
@@ -353,13 +361,17 @@ return function(Ctx)
     local _physSpeed = 4700
     local _physGravAbs = mabs(Constants.projectile_grav)
 
+    local function rawIndex(tbl, key)
+        return tbl[key]
+    end
+
     local function readField(tbl, key)
         if type(tbl) ~= "table" then return nil end
-        local ok, value = pcall(function() return tbl[key] end)
+        local ok, value = pcall(rawIndex, tbl, key)
         if ok and value ~= nil then return value end
         local inner = rawget(tbl, "__item")
         if type(inner) == "table" and inner ~= tbl then
-            ok, value = pcall(function() return inner[key] end)
+            ok, value = pcall(rawIndex, inner, key)
             if ok then return value end
         end
         return nil
@@ -406,101 +418,38 @@ return function(Ctx)
         State.originalFire         = Bullets.Fire
         State.originalFireFunction = Bullets.Fire
 
-        -- Executors differ: some return the upvalue name then value,
-        -- others return the value only. Normalise both shapes.
-        local function readUpvalue(fn, index)
-            if type(getUpvalue) ~= "function" then return nil, nil end
-            local ok, a, b = pcall(getUpvalue, fn, index)
-            if not ok then return nil, nil end
-            if type(a) == "string" and b ~= nil then return b, a end
-            if type(b) == "string" and a ~= nil then return a, b end
-            if type(a) == "string" then return nil, a end
-            return a, nil
-        end
-
-        -- getupvalue names are stripped by most executors. The function
-        -- metadata still exposes the real name (getSpreadVector, getFireImpulse),
-        -- which is how ARS.RED finds these helpers on current AR2 builds.
-        local function functionName(fn)
-            if type(fn) ~= "function" then return nil end
-            -- Executors expose getinfo(fn) (or Lua 5.1-style getinfo(fn, "n"));
-            -- plain Luau exposes debug.info(fn, "n").
-            if executorGetInfo then
-                local ok, info = pcall(executorGetInfo, fn)
-                if ok then
-                    if type(info) == "table" and type(info.name) == "string"
-                        and info.name ~= "" then
-                        return info.name
-                    elseif type(info) == "string" and info ~= "" then
-                        return info
-                    end
-                end
-                local ok2, info2 = pcall(executorGetInfo, fn, "n")
-                if ok2 then
-                    if type(info2) == "string" and info2 ~= "" then return info2 end
-                    if type(info2) == "table" and type(info2.name) == "string"
-                        and info2.name ~= "" then
-                        return info2.name
-                    end
-                end
-            end
-            if type(debugGetInfo) == "function" then
-                local ok, info = pcall(debugGetInfo, fn)
-                if ok then
-                    if type(info) == "table" and type(info.name) == "string"
-                        and info.name ~= "" then
-                        return info.name
-                    elseif type(info) == "string" and info ~= "" then
-                        return info
-                    end
-                end
-            end
-            if type(debugInfo) == "function" then
-                local ok, name = pcall(debugInfo, fn, "n")
-                if ok and type(name) == "string" and name ~= "" then return name end
-            end
-            return nil
-        end
-
-        local function findHelper(fn, patterns, fallbackIndex)
-            local fallbackValue, fallbackName
-            for i = 1, 64 do
-                local value, upName = readUpvalue(fn, i)
-                if value == nil and upName == nil then break end
-                if i == fallbackIndex then
-                    fallbackValue, fallbackName = value, upName
-                end
-                if type(value) == "function" then
-                    local meta   = functionName(value)
-                    local lower  = type(meta) == "string" and meta:lower() or ""
-                    local upLow  = type(upName) == "string" and upName:lower() or ""
-                    for _, pattern in ipairs(patterns) do
-                        if lower:find(pattern, 1, true) or upLow:find(pattern, 1, true) then
-                            return i, value, meta or upName
-                        end
-                    end
-                end
-            end
-            if type(fallbackValue) == "function" then
-                return fallbackIndex, fallbackValue, fallbackName
-            end
-            return nil, nil, nil
-        end
-
         -- Current AR2: uv3=getSpredAngle, uv5=getSpreadVector,
         -- uv6=castLocalBullet, uv9=getFireImpulse. Metadata wins; the
         -- fallback slots keep executors without getinfo working.
-        local spreadIdx, spreadFn, spreadName =
-            findHelper(State.originalFireFunction, { "spreadvector" }, 5)
+        local spreadIdx, spreadFn, spreadName = Reflection.findUpvalue(
+            State.originalFireFunction, { "spreadvector" }, 5, 64
+        )
         State.spreadUpvalIndex    = spreadIdx
         State.spreadUpvalName     = spreadName
         State.originalSpreadUpval = type(spreadFn) == "function" and spreadFn or nil
 
-        local recoilIdx, recoilFn, recoilName =
-            findHelper(State.originalFireFunction, { "fireimpulse" }, 9)
+        local recoilIdx, recoilFn, recoilName = Reflection.findUpvalue(
+            State.originalFireFunction, { "fireimpulse" }, 9, 64
+        )
         State.recoilUpvalIndex    = recoilIdx
         State.recoilUpvalName     = recoilName
         State.originalRecoilUpval = type(recoilFn) == "function" and recoilFn or nil
+
+        -- Fire calls getSpreadVector(random, direction, spreadAngle).
+        -- Returning direction removes the visual cone around the aim
+        -- point; the server still receives the same direction argument.
+        -- The wrapper is built once; `currentSpread` is swapped per shot.
+        local currentSpread = nil
+        local function noSpread(_, inDirection, ...)
+            if typeof(inDirection) == "Vector3" and inDirection.Magnitude > 0.0001 then
+                return inDirection.Unit
+            end
+            local cur = currentSpread
+            if type(cur) ~= "function" then
+                return inDirection
+            end
+            return cur(_, inDirection, ...)
+        end
 
         local function fireWithSpreadBypass(...)
             local fireFn = State.originalFireFunction
@@ -508,27 +457,18 @@ return function(Ctx)
             local originalSpread = State.originalSpreadUpval
             if type(fireFn) ~= "function" or type(index) ~= "number"
                 or type(originalSpread) ~= "function"
-                or type(setUpvalue) ~= "function" then
+                or type(Reflection.setUpvalue) ~= "function" then
                 return fireFn(...)
             end
 
             local current = readUpvalue(fireFn, index)
             if type(current) ~= "function" then current = originalSpread end
+            currentSpread = current
 
-            -- Fire calls getSpreadVector(random, direction, spreadAngle).
-            -- Returning direction removes the visual cone around the aim
-            -- point; the server still receives the same direction argument.
-            local function noSpread(_, inDirection, ...)
-                if typeof(inDirection) == "Vector3" and inDirection.Magnitude > 0.0001 then
-                    return inDirection.Unit
-                end
-                return current(_, inDirection, ...)
-            end
-
-            local changed = pcall(setUpvalue, fireFn, index, noSpread)
+            local changed = pcall(Reflection.setUpvalue, fireFn, index, noSpread)
             local results = table.pack(pcall(fireFn, ...))
             if changed then
-                pcall(setUpvalue, fireFn, index, current)
+                pcall(Reflection.setUpvalue, fireFn, index, current)
             end
 
             if not results[1] then error(results[2], 0) end

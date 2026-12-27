@@ -54,6 +54,7 @@ return function(Ctx)
         local c = propCache(data, obj)
         if c.vis ~= vis then
             c.vis = vis
+            if vis then data._allHidden = false end
             setrenderproperty(obj, "Visible", vis)
         end
     end
@@ -107,6 +108,7 @@ return function(Ctx)
     end
 
     local function hideAll(data)
+        if data._allHidden then return end
         local list = data._drawList
         for i = 1, #list do
             local obj = list[i]
@@ -120,6 +122,7 @@ return function(Ctx)
             data._highlightOn = false
             if data.Highlight then data.Highlight.Enabled = false end
         end
+        data._allHidden = true
     end
 
     local function CreateESP(player)
@@ -150,6 +153,7 @@ return function(Ctx)
 
             _drawList      = {},
             _c             = {},
+            _allHidden     = false,
             _nameText      = player.Name,
             _distInt       = -1,
             _distStr       = "",
@@ -266,6 +270,7 @@ return function(Ctx)
                 data.Highlight.Parent  = character
                 data.Highlight.Enabled = globals.Chams.Enabled
                 data._highlightOn      = globals.Chams.Enabled
+                data._allHidden        = false
             end
             if not (data.Humanoid and data.Root and data.Head) then
                 local conn
@@ -341,6 +346,7 @@ return function(Ctx)
 
     local function setupPlayerESP(player)
         if player == LocalPlayer then return end
+        if State.ESPObjects[player] then return end
         CreateESP(player)
         SetupChams(player)
     end
@@ -355,6 +361,7 @@ return function(Ctx)
         end
         if scheduleRebuildCache then scheduleRebuildCache(1.0) end
         task.wait(0.5)
+        if Players:FindFirstChild(player.Name) ~= player then return end
         setupPlayerESP(player)
     end)
 
@@ -621,6 +628,7 @@ return function(Ctx)
                 if data._highlightOn ~= use then
                     data._highlightOn = use
                     data.Highlight.Enabled = use
+                    if use then data._allHidden = false end
                 end
             elseif data._highlightOn then
                 data._highlightOn = false

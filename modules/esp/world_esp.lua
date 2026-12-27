@@ -57,6 +57,14 @@ return function(Ctx)
         end
     end
 
+    local function setPositionCached(data, pos)
+        local last = data._pos
+        if not last or last.X ~= pos.X or last.Y ~= pos.Y then
+            data._pos = pos
+            setrenderproperty(data.Draw, "Position", pos)
+        end
+    end
+
     local function addCorpseESP(corpse)
         if corpse.Name == "Zombie" or corpse.Name:sub(1, 8) == "Infected" then return end
         if State.CorpseESP[corpse] then return end
@@ -64,8 +72,14 @@ return function(Ctx)
 
         if not corpse.PrimaryPart then
             task.spawn(function()
-                repeat task.wait() until corpse.PrimaryPart or not corpse.Parent
-                if corpse.Parent then addCorpseESP(corpse) end
+                -- Bounded wait: don't spin a thread forever if the corpse
+                -- never gets a PrimaryPart assigned.
+                local waited = 0
+                while not corpse.PrimaryPart and corpse.Parent and waited < 5 do
+                    task.wait(0.1)
+                    waited = waited + 0.1
+                end
+                if corpse.PrimaryPart and corpse.Parent then addCorpseESP(corpse) end
             end)
             return
         end
@@ -75,6 +89,8 @@ return function(Ctx)
             Draw  = draw,
             Label = draw,
             Name  = corpse.Name,
+            Part  = corpse.PrimaryPart,
+            WorldPos = corpse.PrimaryPart.Position + V3(0, 1.5, 0),
             _vis  = false,
             _text = nil,
             _color = nil,
@@ -299,7 +315,7 @@ return function(Ctx)
                     data._transQ = transQ
                     setrenderproperty(data.Draw, "Transparency", transQ)
                 end
-                setrenderproperty(data.Draw, "Position", screenPos)
+                setPositionCached(data, screenPos)
                 setVis(data, true)
             end
         end
@@ -318,11 +334,17 @@ return function(Ctx)
         local cCfg = globals.Corpse
         local corpseMaxSq = cCfg.MaxDistance * cCfg.MaxDistance
         for corpse, data in pairs(State.CorpseESP) do
-            if not corpse.Parent or not corpse.PrimaryPart then
-                setVis(data, false); continue
+            local part = data.Part
+            if not corpse.Parent or not part or part.Parent ~= corpse then
+                part = corpse.PrimaryPart
+                if not corpse.Parent or not part then
+                    setVis(data, false); continue
+                end
+                data.Part = part
+                data.WorldPos = part.Position + V3(0, 1.5, 0)
             end
 
-            local worldPos = corpse.PrimaryPart.Position + V3(0, 1.5, 0)
+            local worldPos = data.WorldPos
             local dx = worldPos.X - camPos.X
             local dy = worldPos.Y - camPos.Y
             local dz = worldPos.Z - camPos.Z
@@ -356,7 +378,7 @@ return function(Ctx)
 
             setTextCached(data, data._label)
             setColorCached(data, cCfg.Color)
-            setrenderproperty(data.Draw, "Position", sp)
+            setPositionCached(data, sp)
             setVis(data, true)
         end
     end

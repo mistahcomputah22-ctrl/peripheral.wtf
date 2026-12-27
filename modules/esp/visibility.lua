@@ -25,6 +25,15 @@ return function(Ctx)
     _wallbangPenetrateRP.FilterType = Enum.RaycastFilterType.Blacklist
 
     local _wallbangFilterList = { false, false }
+    -- Reused instead of allocating a fresh { inst } per penetration layer.
+    -- Assigning FilterDescendantsInstances snapshots the array, so the same
+    -- table can be rewritten and reassigned on every use.
+    local _wallbangExitList = {}
+
+    -- A wallbang resolve typically spends two raycasts per penetrated layer.
+    -- IsVisible charges this flat cost against the frame's raycast budget so
+    -- the penetration loop cannot flood the raycaster.
+    local WALLBANG_CAST_COST = 2
 
     local function resolveThroughWall(origin, targetPos, targetChar)
         local depth     = State.wallbangDepth
@@ -50,7 +59,9 @@ return function(Ctx)
             local inst   = result.Instance
             local normal = result.Normal
 
-            _wallbangExitRp.FilterDescendantsInstances = { inst }
+            _wallbangExitList[1] = inst
+            _wallbangExitList[2] = nil
+            _wallbangExitRp.FilterDescendantsInstances = _wallbangExitList
             local backHit = workspace:Raycast(result.Position + deflect * 0.05, deflect * inst.Size.Magnitude, _wallbangExitRp)
             local thickness = backHit
                 and (backHit.Position - result.Position).Magnitude
@@ -88,11 +99,6 @@ return function(Ctx)
 
         local pos = targetPart.Position
 
-        if globals.Wallbang.Enabled then
-            local canHit, _, remainingDepth, _ = resolveThroughWall(camPos, pos, character)
-            return canHit and remainingDepth > 0
-        end
-
         local cached = State.VisibilityCache[targetPart]
         if cached and type(cached.result) == "boolean" then
             local threshSq = State.VisPosThreshold * State.VisPosThreshold
@@ -105,25 +111,37 @@ return function(Ctx)
             end
         end
 
+        -- Wallbang resolves go through the same cache and budget as normal
+        -- visibility; they only cost more per resolve (multi-raycast
+        -- penetration loop), which WALLBANG_CAST_COST accounts for.
+        local cost = globals.Wallbang.Enabled and WALLBANG_CAST_COST or 1
+
         if isAimbot then
-            State.AimbotRaycastCount += 1
+            State.AimbotRaycastCount += cost
             if State.AimbotRaycastCount > State.MaxAimbotRaycasts then
                 return cached and cached.result or false
             end
         else
-            State.RaycastCount += 1
+            State.RaycastCount += cost
             if State.RaycastCount > State.MaxRaycastsPerFrame then
                 return cached and cached.result or false
             end
         end
 
-        State.IgnoreList[1] = LocalPlayer.Character
-        State.IgnoreList[2] = character
-        State.RayParams.FilterDescendantsInstances = State.IgnoreList
+        local visible
+        if globals.Wallbang.Enabled then
+            local canHit, _, remainingDepth, _ = resolveThroughWall(camPos, pos, character)
+            visible = canHit and remainingDepth > 0
+        else
+            State.IgnoreList[1] = LocalPlayer.Character
+            State.IgnoreList[2] = character
+            State.RayParams.FilterDescendantsInstances = State.IgnoreList
 
-        local result  = Workspace:Raycast(camPos, pos - camPos, State.RayParams)
-        local visible = result == nil
-        local now     = tick()
+            local result = Workspace:Raycast(camPos, pos - camPos, State.RayParams)
+            visible = result == nil
+        end
+
+        local now = tick()
 
         if cached then
             cached.result  = visible

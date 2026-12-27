@@ -8,6 +8,10 @@ return function(Ctx)
     local LocalPlayer = Services.LocalPlayer
     local State       = Ctx.State
     local globals     = Ctx.globals
+    local Reflection  = Ctx.Reflection
+    if type(Reflection) ~= "table" then
+        error("[peripheral.wtf] core/reflection.lua must load before misc.lua")
+    end
 
     local function resolvePlayerClass()
         local ok, pc = pcall(function()
@@ -110,12 +114,15 @@ return function(Ctx)
         local angle = (tick() * globals.ZombieCircle.Speed) % 360
 
         for i, zombie in ipairs(State.zombieList) do
-            local rot = math.rad((angle + i * step) % 360)
-            zombie.HumanoidRootPart.CFrame = CFrame.new(
-                pos.X + math.cos(rot) * globals.ZombieCircle.Radius,
-                pos.Y,
-                pos.Z + math.sin(rot) * globals.ZombieCircle.Radius
-            )
+            local root = zombie and zombie:FindFirstChild("HumanoidRootPart")
+            if root then
+                local rot = math.rad((angle + i * step) % 360)
+                root.CFrame = CFrame.new(
+                    pos.X + math.cos(rot) * globals.ZombieCircle.Radius,
+                    pos.Y,
+                    pos.Z + math.sin(rot) * globals.ZombieCircle.Radius
+                )
+            end
         end
     end
 
@@ -123,7 +130,11 @@ return function(Ctx)
     local function applyNoSprintPenalty(enabled)
         if not enabled then
             if State.originalPenaltyFunc and State.originalPenaltyIdx then
-                pcall(debug.setupvalue, State.originalPenaltyFunc, State.originalPenaltyIdx, State.originalPenaltyUpval)
+                Reflection.setUpvalue(
+                    State.originalPenaltyFunc,
+                    State.originalPenaltyIdx,
+                    State.originalPenaltyUpval
+                )
             end
             State.originalPenaltyFunc  = nil
             State.originalPenaltyIdx   = nil
@@ -150,26 +161,17 @@ return function(Ctx)
                     if found then break end
                     if type(islclosure) == "function" and not islclosure(v) then continue end
 
-                    local fnName = ""
-                    if type(getinfo) == "function" then
-                        local ok, info = pcall(getinfo, v)
-                        if ok and type(info) == "table" and type(info.name) == "string" then
-                            fnName = info.name:lower()
-                        end
-                    elseif debug and type(debug.info) == "function" then
-                        local ok, name = pcall(debug.info, v, "n")
-                        if ok and type(name) == "string" then fnName = name:lower() end
-                    end
-
+                    local fnName = (Reflection.functionName(v) or ""):lower()
                     for i = 1, 20 do
-                        local ok2, upval, extra = pcall(debug.getupvalue, v, i)
-                        if not ok2 or upval == nil then break end
+                        local upval, upName = Reflection.readUpvalue(v, i)
+                        if upval == nil and upName == nil then break end
                         if type(upval) == "number" and upval > 0.1 and upval < 1.0 then
                             local nm = fnName
-                            if type(extra) == "string" and extra ~= "" then
-                                nm = nm .. " " .. extra:lower()
+                            if type(upName) == "string" and upName ~= "" then
+                                nm = nm .. " " .. upName:lower()
                             end
-                            if type(debug.getupvaluename) == "function" then
+                            if type(debug) == "table"
+                                and type(debug.getupvaluename) == "function" then
                                 local ok3, name = pcall(debug.getupvaluename, v, i)
                                 if ok3 and type(name) == "string" and name ~= "" then
                                     nm = nm .. " " .. name:lower()
@@ -180,7 +182,7 @@ return function(Ctx)
                                 State.originalPenaltyFunc  = v
                                 State.originalPenaltyIdx   = i
                                 State.originalPenaltyUpval = upval
-                                pcall(debug.setupvalue, v, i, 0)
+                                Reflection.setUpvalue(v, i, 0)
                                 found = true
                                 break
                             end
@@ -215,6 +217,15 @@ return function(Ctx)
     end
 
     local originalFOV = nil
+
+    local function readFOV(cam)
+        return cam.FieldOfView
+    end
+
+    local function setFOV(cam, value)
+        cam.FieldOfView = value
+    end
+
     local function applyCustomFOV(enabled, fovValue)
         if State.fovTweenConn then
             State.fovTweenConn:Disconnect()
@@ -234,16 +245,21 @@ return function(Ctx)
             if ok and type(fov) == "number" then originalFOV = fov end
         end
         State.fovTweenConn = RunService.RenderStepped:Connect(function()
+            -- Closure-free pcall, and skip the property write when the
+            -- camera already holds the target FOV (something else set it).
             local cam = Services.Camera
-            if cam then
-                pcall(function() cam.FieldOfView = fovValue end)
-            end
+            if not cam then return end
+            local ok, current = pcall(readFOV, cam)
+            if ok and current == fovValue then return end
+            pcall(setFOV, cam, fovValue)
         end)
     end
 
     local footstepConns = {}
     local mutedSounds = {}
     local function setNoFootsteps(enabled)
+        State.footstepsMuted = enabled and true or false
+
         for _, c in ipairs(footstepConns) do c:Disconnect() end
         table.clear(footstepConns)
 
@@ -281,7 +297,6 @@ return function(Ctx)
             if not State.footstepsMuted then return end
             muteChar(char)
         end))
-        State.footstepsMuted = true
     end
 
     local function sendKillSay(chatLib, victimName)
