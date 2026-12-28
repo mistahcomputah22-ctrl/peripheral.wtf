@@ -1,34 +1,30 @@
 --!optimize 2
 --!nocheck
 
--- AR2 No Recoil controller (clean-room rewrite).
+-- AR2 No Recoil controller.
 --
 -- Grounded in the decompiled AR2 client:
 --   * ReplicatedStorage.Client.Abstracts.Cameras.Character
---       local function firearmRecoilProcess(player)  -- Line 1153
---     mutates a shared Pitch/Yaw offset table (u79) and returns a CFrame
---     offset built from Animator.Springs positions scaled by the equipped
---     item's RecoilData influences. step() (Line 1214) reads it as an
---     upvalue and applies the offset to the camera every frame.
+--       local function firearmRecoilProcess(player)
+--     mutates a shared Pitch/Yaw offset table and returns a CFrame offset
+--     that step() applies to the camera every frame.
 --   * ReplicatedStorage.Client.Libraries.Bullets
---       local function getFireImpulse(...)          -- Line 423
+--       local function getFireImpulse(...)
 --     builds the random impulse object fed to Animator:RunAction("FireImpulse").
 --
--- Three exclusive paths (one active at a time, so strength never compounds):
+-- The camera path hooks the recoil processor itself with Real's
+-- hookfunction: the wrapper replaces the processor's behavior for every
+-- caller (including the Step closure's own upvalue reference), so there is
+-- no mouse-counter-queue and nothing to race the render step. Full strength
+-- never runs the recoil math at all; partial strength runs it and scales the
+-- Pitch/Yaw delta by the remaining fraction.
 --
---   camera     Wrap the firearmRecoilProcess upvalue on the Character
---              camera's Step. Measure the Pitch/Yaw delta it produces and
---              queue the opposite rotation, drained on the next render step
---              through mousemoverel. Without mouse input the delta is
---              rolled back on the rotation table at shot time.
---   recoildata Scale the equipped item's RecoilData stats through a proxy
---              table (reads scaled, writes through).
---   fire       Scale the numeric/Vector values returned by the
---              getFireImpulse upvalue on Bullets.Fire.
+-- Fallbacks when the processor cannot be located: RecoilData proxy on the
+-- equipped item, then scaling the getFireImpulse values on Bullets.Fire.
 --
--- The 1 s watchdog reasserts the active hook if the game rewrites it,
--- handles respawns (the Character camera is rebuilt), and retries the
--- lookup while the game is still loading.
+-- The 1 s watchdog reasserts the hook if the game rewrites it, handles
+-- respawns (the Character camera -- and with it the processor -- is
+-- rebuilt), and retries while the game is still loading.
 
 return function(Ctx)
     local Reflection = Ctx.Reflection
@@ -37,31 +33,26 @@ return function(Ctx)
     end
 
     local Services          = Ctx.Services
-    local RunService        = Services.RunService
     local ReplicatedStorage = Services.ReplicatedStorage
     local State             = Ctx.State
     local Combat            = Ctx.Combat
     local getPlayerChar     = Ctx.Misc.getPlayerChar
     local readUpvalue       = Reflection.readUpvalue
-    local setUpvalue        = Reflection.setUpvalue
     local functionName      = Reflection.functionName
     local getConstants      = Reflection.getConstants
     local constantText      = Reflection.constantText
+
+    if type(hookfunction) ~= "function" or type(isfunctionhooked) ~= "function"
+        or type(restorefunction) ~= "function" then
+        error("[peripheral.wtf] no_recoil requires hookfunction/isfunctionhooked/restorefunction")
+    end
 
     ------------------------------------------------------------------
     -- Constants
     ------------------------------------------------------------------
 
-    local RECOIL_BIND_NAME     = "peripheral_no_recoil"
-    local RECOIL_BIND_PRIORITY = 9
-    local RECOIL_QUEUE_TTL     = 0.35
-    local MAX_QUEUE_RAD        = math.rad(35)
-    local MAX_QUEUE_RAD_SQ     = MAX_QUEUE_RAD * MAX_QUEUE_RAD
-    local MAX_UPVALUES         = 96
-    local MOUSE_RAD_PER_PIXEL  = math.rad(0.2)
-    local DEFAULT_FOV_TAN      = 2.7474774194546216
-    local FIRE_FALLBACK_SLOT   = 9
-    local INPUT_TTL            = 1
+    local MAX_UPVALUES       = 96
+    local FIRE_FALLBACK_SLOT = 9
 
     -- Recoil stats actually read by the game. The camera path consumes
     -- RaiseInfluence / ShiftCameraInfluence / KickUpCameraInfluence; the
@@ -85,10 +76,6 @@ return function(Ctx)
     -- Closure-free raw accessors (pcall(fn, ...) allocates nothing)
     ------------------------------------------------------------------
 
-    local function readSensitivityRaw()
-        return UserSettings().GameSettings.MouseSensitivity
-    end
-
     local function getCamerasRaw()
         return require(ReplicatedStorage.Client.Libraries.Cameras)
     end
@@ -99,14 +86,6 @@ return function(Ctx)
 
     local function getFireModuleRaw()
         return require(ReplicatedStorage.Client.Libraries.Bullets)
-    end
-
-    local function readCameraFOVInstance(camera)
-        return camera.Instance.FieldOfView
-    end
-
-    local function readCameraFOVDirect(camera)
-        return camera.FieldOfView
     end
 
     local function getRecoilDataRaw(inner)
@@ -137,85 +116,8 @@ return function(Ctx)
     end
 
     ------------------------------------------------------------------
-    -- Input math (sensitivity / zoom / ADS speed), cached with a TTL.
-    -- These change at human timescales and are read at most once per
-    -- flush, so a short cache removes the per-shot engine calls.
-    ------------------------------------------------------------------
-
-    local cachedSensitivity
-    local sensitivityReadAt = 0
-
-    local function getSensitivity()
-        local now = tick()
-        if cachedSensitivity and now - sensitivityReadAt < INPUT_TTL then
-            return cachedSensitivity
-        end
-        local ok, value = pcall(readSensitivityRaw)
-        if ok and type(value) == "number" and value > 0 then
-            cachedSensitivity = value
-        else
-            cachedSensitivity = nil
-        end
-        sensitivityReadAt = now
-        return cachedSensitivity
-    end
-
-    local function getZoomMultiplier()
-        local char = getCharacter()
-        if not char or not char.Zooming then return 1 end
-        local camera = State.cameraInstance
-        if not camera then return 1 end
-
-        local ok, fov = pcall(readCameraFOVInstance, camera)
-        if not ok or type(fov) ~= "number" then
-            local ok2, direct = pcall(readCameraFOVDirect, camera)
-            fov = (ok2 and type(direct) == "number") and direct or nil
-        end
-        if not fov then return 1 end
-        return math.clamp(math.tan(math.rad(fov)) / DEFAULT_FOV_TAN, 0.2, 1)
-    end
-
-    local keybindsModule = false -- false = not loaded yet, nil = load failed
-    local cachedAimSpeed = 1
-    local aimSpeedReadAt = 0
-
-    local function readAimBindRaw()
-        return keybindsModule:GetBind("Aim Down Sights")
-    end
-
-    local function getAimSpeedFraction()
-        local char = getCharacter()
-        if not char or not char.Zooming then return 1 end
-
-        local now = tick()
-        if now - aimSpeedReadAt < INPUT_TTL then return cachedAimSpeed end
-        aimSpeedReadAt = now
-
-        if keybindsModule == false then
-            local ok, mod = pcall(require, ReplicatedStorage.Client.Configs.Keybinds)
-            keybindsModule = (ok and type(mod) == "table") and mod or nil
-        end
-        if not keybindsModule then
-            cachedAimSpeed = 1
-            return 1
-        end
-
-        local ok, bind = pcall(readAimBindRaw)
-        local speed = 1
-        if ok and type(bind) == "table" then
-            local setting = bind["First Person Aim Speed"]
-            local value = type(setting) == "table" and setting.Value or setting
-            if type(value) == "number" and value > 0 then
-                speed = math.clamp(value / 100, 0.05, 1)
-            end
-        end
-        cachedAimSpeed = speed
-        return speed
-    end
-
-    ------------------------------------------------------------------
     -- Rotation table keys. The firearmRecoilProcess upvalue is a shared
--- Pitch/Yaw table; its key names may be renamed by the obfuscator, so
+    -- Pitch/Yaw table; its key names may be renamed by the obfuscator, so
     -- resolve them once per table identity and re-resolve only when the
     -- game swaps the table out.
     ------------------------------------------------------------------
@@ -266,121 +168,6 @@ return function(Ctx)
         State.cameraPitchKey = pitchKeyCached
         State.cameraYawKey   = yawKeyCached
         return pitchKeyCached, yawKeyCached
-    end
-
-    ------------------------------------------------------------------
-    -- Counter-queue: signed radians waiting to be applied as mouse input.
-    -- Drained once per render step; capped so a burst of shots can never
-    -- swing the view more than 35 degrees.
-    ------------------------------------------------------------------
-
-    local recoilQueueX = 0
-    local recoilQueueY = 0
-    local lastRecoilAt = 0
-    local renderConn   = nil
-
-    local function clearRecoilQueue()
-        recoilQueueX = 0
-        recoilQueueY = 0
-    end
-
-    local function queueRecoil(dx, dy)
-        recoilQueueX += dx
-        recoilQueueY += dy
-        local magSq = recoilQueueX * recoilQueueX + recoilQueueY * recoilQueueY
-        if magSq > MAX_QUEUE_RAD_SQ then
-            local scale = MAX_QUEUE_RAD / math.sqrt(magSq)
-            recoilQueueX *= scale
-            recoilQueueY *= scale
-        end
-        lastRecoilAt = tick()
-    end
-
-    -- Convert queued radians to raw mouse input with the same 0.2 deg per
-    -- pixel formula AR2 uses, then divide out zoom, ADS speed and
-    -- sensitivity. If the mouse write fails, apply the rotation to the
-    -- shared camera offset table directly so the shot still counters.
-    local function flushRecoilQueue()
-        if recoilQueueX == 0 and recoilQueueY == 0 then return end
-        if tick() - lastRecoilAt > RECOIL_QUEUE_TTL then
-            clearRecoilQueue()
-            return
-        end
-
-        local dx, dy = recoilQueueX, recoilQueueY
-        clearRecoilQueue()
-
-        if type(mousemoverel) == "function" then
-            local sensitivity = getSensitivity()
-            if sensitivity then
-                local zoom     = getZoomMultiplier()
-                local aimSpeed = getAimSpeedFraction()
-                local ok = pcall(mousemoverel,
-                    -(dx / MOUSE_RAD_PER_PIXEL) / zoom / aimSpeed / sensitivity,
-                    -(dy / MOUSE_RAD_PER_PIXEL) / zoom / aimSpeed / sensitivity)
-                if ok then return end
-            end
-        end
-
-        local data = State.cameraRotationData
-        if type(data) ~= "table" then return end
-        local pitchKey, yawKey = ensureRotationKeys(data)
-        if pitchKey and type(data[pitchKey]) == "number" then
-            data[pitchKey] += dy
-        end
-        if yawKey and type(data[yawKey]) == "number" then
-            data[yawKey] += dx
-        end
-    end
-
-    ------------------------------------------------------------------
-    -- Render-step binding for the flush. BindToRenderStep keeps the flush
-    -- ordered against the camera's own render step; a RenderStepped
-    -- connection is the fallback where BindToRenderStep is unavailable.
-    ------------------------------------------------------------------
-
-    local function ensureRecoilRenderStep()
-        if type(mousemoverel) ~= "function" then return false end
-        if Combat.recoilRenderBound then return true end
-
-        if type(RunService.BindToRenderStep) == "function" then
-            local ok = pcall(RunService.UnbindFromRenderStep, RunService, RECOIL_BIND_NAME)
-            if ok then
-                ok = pcall(RunService.BindToRenderStep, RunService,
-                    RECOIL_BIND_NAME, RECOIL_BIND_PRIORITY, flushRecoilQueue)
-            end
-            if ok then
-                Combat.recoilRenderBound = true
-                Combat.recoilRenderConn  = nil
-                return true
-            end
-        end
-
-        if RunService.RenderStepped and type(RunService.RenderStepped.Connect) == "function" then
-            local ok, conn = pcall(RunService.RenderStepped.Connect,
-                RunService.RenderStepped, flushRecoilQueue)
-            if ok and conn then
-                renderConn              = conn
-                Combat.recoilRenderBound = true
-                Combat.recoilRenderConn  = conn
-                return true
-            end
-        end
-        return false
-    end
-
-    local function releaseRecoilRenderStep()
-        if renderConn then
-            pcall(renderConn.Disconnect, renderConn)
-            if Combat.recoilRenderConn == renderConn then
-                Combat.recoilRenderConn = nil
-            end
-            renderConn = nil
-        end
-        pcall(RunService.UnbindFromRenderStep, RunService, RECOIL_BIND_NAME)
-        Combat.recoilRenderBound = false
-        Combat.recoilRenderConn  = nil
-        clearRecoilQueue()
     end
 
     ------------------------------------------------------------------
@@ -484,10 +271,9 @@ return function(Ctx)
             if value == nil and name == nil then break end
             if type(value) == "function" then
                 -- Already hooked: reuse the cached original instead of
-                -- wrapping the wrapper.
-                if value == State.cameraRecoilWrapper
-                    and type(State.originalCameraRecoil) == "function" then
-                    return step, i, State.originalCameraRecoil, camera
+                -- re-discovering the same processor.
+                if value == State.cameraProcessorHooked then
+                    return step, i, value, camera
                 end
 
                 local real     = unwrapProcessor(value)
@@ -556,183 +342,117 @@ return function(Ctx)
     end
 
     ------------------------------------------------------------------
-    -- Camera path
+    -- Camera path: hookfunction the recoil processor itself
     ------------------------------------------------------------------
 
-    local function buildCameraRecoilWrapper(original, rotationData)
-        if type(original) ~= "function" or type(rotationData) ~= "table" then return nil end
-        local useMouse = ensureRecoilRenderStep()
-
-        return function(...)
-            local strength = State.noRecoilStrength or 0
-            if strength <= 0 then return original(...) end
-
-            -- Drop a queue the flush never got to (tabbed out, paused).
-            if (recoilQueueX ~= 0 or recoilQueueY ~= 0)
-                and tick() - lastRecoilAt > RECOIL_QUEUE_TTL then
-                clearRecoilQueue()
-            end
-
-            local pitchKey, yawKey = ensureRotationKeys(rotationData)
-            local oldPitch = pitchKey and rotationData[pitchKey]
-            local oldYaw   = yawKey and rotationData[yawKey]
-
-            local result = table.pack(original(...))
-
-            local deltaPitch, deltaYaw = 0, 0
-            if pitchKey and type(oldPitch) == "number" then
-                local newPitch = rotationData[pitchKey]
-                if type(newPitch) == "number" then deltaPitch = newPitch - oldPitch end
-            end
-            if yawKey and type(oldYaw) == "number" then
-                local newYaw = rotationData[yawKey]
-                if type(newYaw) == "number" then deltaYaw = newYaw - oldYaw end
-            end
-
-            if deltaPitch ~= 0 or deltaYaw ~= 0 then
-                if useMouse and type(mousemoverel) == "function" then
-                    -- Negating the signed delta counters the kick on both
-                    -- axes; the flush turns it into mouse input.
-                    queueRecoil(-deltaYaw * strength, -deltaPitch * strength)
-                else
-                    -- No mouse input available: undo part of the kick on
-                    -- the shared table directly.
-                    if deltaPitch ~= 0 then
-                        rotationData[pitchKey] = oldPitch + deltaPitch * (1 - strength)
-                    end
-                    if deltaYaw ~= 0 then
-                        rotationData[yawKey] = oldYaw + deltaYaw * (1 - strength)
-                    end
-                end
-            end
-
-            return table.unpack(result, 1, result.n)
-        end
-    end
-
-    local function restoreCameraHook()
-        local step     = State.cameraStep
-        local index    = State.cameraRecoilUpvalIndex
-        local original = State.originalCameraRecoil
-        local wrapper  = State.cameraRecoilWrapper
-        if type(step) ~= "function" or type(index) ~= "number"
-            or type(original) ~= "function" then
-            return false
-        end
-
-        local current = readUpvalue(step, index)
-        if current == original then return true end
-        if type(wrapper) == "function" and current == wrapper then
-            if setUpvalue(step, index, original)
-                and readUpvalue(step, index) == original then
-                return true
-            end
-        end
-        return false
+    local function clearCameraCache()
+        State.cameraStep             = nil
+        State.cameraRecoilUpvalIndex = nil
+        State.originalCameraRecoil   = nil
+        State.cameraRotationData     = nil
+        State.cameraPitchKey         = nil
+        State.cameraYawKey           = nil
+        State.cameraProcessorHooked  = nil
+        State.cameraRecoilOriginal   = nil
+        invalidateRotationKeys()
     end
 
     local function cachedCameraValid()
         return type(State.cameraStep) == "function"
             and type(State.cameraRecoilUpvalIndex) == "number"
-            and type(State.originalCameraRecoil) == "function"
+            and type(State.cameraProcessorHooked) == "function"
+    end
+
+    local function restoreCameraHook()
+        local processor = State.cameraProcessorHooked
+        State.cameraProcessorHooked = nil
+        State.cameraRecoilOriginal  = nil
+        if type(processor) ~= "function" then return true end
+        if not isfunctionhooked(processor) then return true end
+        return pcall(restorefunction, processor)
     end
 
     local function applyCameraNoRecoil(percent)
         if percent <= 0 then
-            clearRecoilQueue()
             restoreCameraHook()
             return true
         end
 
         local liveCamera, liveStep = resolveLiveCamera()
-        local step     = State.cameraStep
-        local index    = State.cameraRecoilUpvalIndex
-        local original = State.originalCameraRecoil
-        local valid    = cachedCameraValid()
-
-        -- The Character camera is rebuilt on respawn; a changed live Step
-        -- forces a fresh lookup and releases the stale hook.
-        if not valid or (liveStep and liveStep ~= step) then
-            local foundStep, foundIndex, foundOriginal, foundCamera = findCameraRecoil()
-            if foundStep then
-                if valid and step ~= foundStep then
-                    local oldWrapper = State.cameraRecoilWrapper
-                    if type(oldWrapper) == "function"
-                        and readUpvalue(step, index) == oldWrapper then
-                        pcall(setUpvalue, step, index, original)
-                    end
-                end
-                step, index, original = foundStep, foundIndex, foundOriginal
-                liveCamera            = foundCamera or liveCamera
-                State.cameraStep             = step
-                State.cameraRecoilUpvalIndex = index
-                State.originalCameraRecoil   = original
-                State.cameraRotationData     = findRotationData(original)
-                State.cameraRecoilWrapper    = nil
-                invalidateRotationKeys()
-                valid = true
-            elseif liveStep then
-                -- The live camera moved on but no processor was found: the
-                -- cached hook points at a dead camera. Release the stale
-                -- hook and drop the cache so the watchdog keeps retrying a
-                -- real lookup instead of "verifying" a no-op forever.
-                if valid then restoreCameraHook() end
-                State.cameraStep             = nil
-                State.cameraRecoilUpvalIndex = nil
-                State.originalCameraRecoil   = nil
-                State.cameraRotationData     = nil
-                State.cameraRecoilWrapper    = nil
-                invalidateRotationKeys()
-                return false
-            elseif not valid then
-                return false
-            end
-        end
-
         if liveCamera then State.cameraInstance = liveCamera end
 
-        -- The game can swap the processor under the same Step (weapon
-        -- equip). If the slot no longer holds our wrapper or our original,
-        -- adopt the new function when it still carries Pitch/Yaw state;
-        -- otherwise the hook is gone -- never re-install a wrapper that
-        -- measures a dead rotation table.
-        local current = readUpvalue(step, index)
-        if current ~= State.cameraRecoilWrapper and current ~= original then
-            if type(current) == "function" then
-                local newRot = findRotationData(current)
-                if newRot then
-                    State.originalCameraRecoil = current
-                    original = current
-                    State.cameraRotationData = newRot
-                    State.cameraRecoilWrapper = nil
-                    invalidateRotationKeys()
-                else
-                    return false
-                end
-            else
+        local step  = State.cameraStep
+        local index = State.cameraRecoilUpvalIndex
+        -- hookfunction patches the function object, not the upvalue slot,
+        -- so the slot still names the processor -- re-reading it picks up a
+        -- swap the game made under the same Step.
+        local processor = (type(step) == "function" and type(index) == "number")
+            and readUpvalue(step, index) or nil
+
+        -- Camera rebuilt, or the slot no longer holds a function: rediscover.
+        if type(processor) ~= "function" or (liveStep and step ~= liveStep) then
+            restoreCameraHook()
+            local foundStep, foundIndex, foundOriginal, foundCamera = findCameraRecoil()
+            if not foundStep then
+                clearCameraCache()
                 return false
             end
+            step, index, processor = foundStep, foundIndex, foundOriginal
+            if foundCamera then State.cameraInstance = foundCamera end
+            State.cameraStep             = step
+            State.cameraRecoilUpvalIndex = index
+            State.originalCameraRecoil   = processor
         end
 
-        local rotationData = State.cameraRotationData
-        if type(rotationData) ~= "table" then
-            rotationData = findRotationData(original)
-            State.cameraRotationData = rotationData
-        end
-        if type(rotationData) ~= "table" then return false end
+        if type(processor) ~= "function" then return false end
 
-        if type(State.cameraRecoilWrapper) ~= "function" then
-            State.cameraRecoilWrapper = buildCameraRecoilWrapper(original, rotationData)
-            if type(State.cameraRecoilWrapper) ~= "function" then return false end
-        end
-
-        if current == State.cameraRecoilWrapper then return true end
-
-        if setUpvalue(step, index, State.cameraRecoilWrapper)
-            and readUpvalue(step, index) == State.cameraRecoilWrapper then
+        -- Already hooked this exact processor object.
+        if State.cameraProcessorHooked == processor and isfunctionhooked(processor) then
             return true
         end
-        return false
+
+        local rot = findRotationData(processor)
+        if type(rot) ~= "table" then return false end
+        local pitchKey, yawKey = ensureRotationKeys(rot)
+        if not pitchKey or not yawKey then return false end
+
+        -- Install the hook on the processor object. The wrapper closes over
+        -- `original` (the callable copy hookfunction returns) so it can run
+        -- the real recoil math and scale its delta for partial strength;
+        -- at full strength the math never runs at all.
+        restoreCameraHook()
+        local original
+        local ok = pcall(function()
+            original = hookfunction(processor, function(...)
+                local keep = 1 - (State.noRecoilStrength or 0)
+                if keep <= 0 then
+                    return CFrame.new()
+                end
+                local basePitch = rot[pitchKey]
+                local baseYaw   = rot[yawKey]
+                local result = original(...)
+                if type(basePitch) == "number" and type(baseYaw) == "number" then
+                    local newPitch = rot[pitchKey]
+                    local newYaw   = rot[yawKey]
+                    if type(newPitch) == "number" then
+                        rot[pitchKey] = basePitch + (newPitch - basePitch) * keep
+                    end
+                    if type(newYaw) == "number" then
+                        rot[yawKey] = baseYaw + (newYaw - baseYaw) * keep
+                    end
+                end
+                return result
+            end)
+        end)
+        if not ok or type(original) ~= "function" then return false end
+        if not isfunctionhooked(processor) then return false end
+
+        State.cameraProcessorHooked = processor
+        State.cameraRecoilOriginal  = original
+        State.cameraRotationData    = rot
+        State.cameraPitchKey        = pitchKey
+        State.cameraYawKey          = yawKey
+        return true
     end
 
     ------------------------------------------------------------------
@@ -757,7 +477,7 @@ return function(Ctx)
     local function resolveRecoilUpvalue(fn)
         if type(fn) ~= "function" then return nil end
 
-        local cachedIndex   = tonumber(State.recoilUpvalIndex)
+        local cachedIndex    = tonumber(State.recoilUpvalIndex)
         local cachedOriginal = State.originalRecoilUpval
         if cachedIndex and type(cachedOriginal) == "function" then
             local current = readUpvalue(fn, cachedIndex)
@@ -866,10 +586,10 @@ return function(Ctx)
         if percent <= 0 then
             local restored = true
             if type(fireWrapper) == "function" and readUpvalue(fn, index) == fireWrapper then
-                restored = setUpvalue(fn, index, original)
+                restored = Reflection.setUpvalue(fn, index, original)
                     and readUpvalue(fn, index) == original
             end
-            fireWrapper        = nil
+            fireWrapper         = nil
             fireWrapperStrength = nil
             return restored
         end
@@ -882,7 +602,7 @@ return function(Ctx)
 
         local wrapper = buildFireWrapper(original)
         if not wrapper then return false end
-        if setUpvalue(fn, index, wrapper) and readUpvalue(fn, index) == wrapper then
+        if Reflection.setUpvalue(fn, index, wrapper) and readUpvalue(fn, index) == wrapper then
             fireWrapper         = wrapper
             fireWrapperStrength = strength
             State.noRecoilFireSlot = index
@@ -1009,8 +729,11 @@ return function(Ctx)
         local mode = State.noRecoilMode
         if mode == "camera" then
             if not cachedCameraValid() then return false end
+            if not isfunctionhooked(State.cameraProcessorHooked) then return false end
+            -- The game can swap the processor under the same Step; the slot
+            -- still names it, so compare against the hooked object.
             local current = readUpvalue(State.cameraStep, State.cameraRecoilUpvalIndex)
-            return current == State.cameraRecoilWrapper
+            return current == State.cameraProcessorHooked
         elseif mode == "recoildata" then
             local hooks = State.recoilDataHooks
             if type(hooks) ~= "table" then return false end
@@ -1048,7 +771,7 @@ return function(Ctx)
 
         if mode == "camera" then
             -- Respawn rebuilds the Character camera; the stale hook stays
-            -- "intact" on the old step, so compare against the live one.
+            -- "intact" on the old processor, so compare against the live one.
             local _, liveStep = resolveLiveCamera()
             if State.noRecoilRespawnDirty
                 or (liveStep and liveStep ~= State.cameraStep) then
@@ -1104,7 +827,6 @@ return function(Ctx)
 
     function applyNoRecoilInternal(percent)
         if percent <= 0 then
-            clearRecoilQueue()
             restoreRecoilData()
             applyFireNoRecoil(0)
             applyCameraNoRecoil(0)
@@ -1136,7 +858,7 @@ return function(Ctx)
         return false
     end
 
-    -- value: 0-100 (0 = stock recoil, 50 = half recoil, 95 = 5% left).
+    -- value: 0-100 (0 = stock recoil, 50 = half recoil, 100 = none).
     local function applyNoRecoil(value)
         local percent = tonumber(value)
         if percent == nil then
@@ -1189,9 +911,9 @@ return function(Ctx)
 
         if mode == "camera" then
             applied = cachedCameraValid()
-                and type(State.cameraRecoilWrapper) == "function"
+                and isfunctionhooked(State.cameraProcessorHooked)
                 and readUpvalue(State.cameraStep, State.cameraRecoilUpvalIndex)
-                    == State.cameraRecoilWrapper
+                    == State.cameraProcessorHooked
         elseif mode == "recoildata" then
             local hooks = State.recoilDataHooks
             if type(hooks) == "table" then
@@ -1217,7 +939,8 @@ return function(Ctx)
             processor     = State.cameraRecoilName,
             processorSlot = State.cameraRecoilUpvalIndex,
             rotation      = State.cameraRotationData ~= nil,
-            mouse         = type(mousemoverel) == "function",
+            hooked        = type(State.cameraProcessorHooked) == "function"
+                and isfunctionhooked(State.cameraProcessorHooked),
             applied       = applied,
             fireSlot      = State.recoilUpvalIndex,
             watchdog      = State.noRecoilWatchdog == true,
@@ -1233,7 +956,6 @@ return function(Ctx)
         State.noRecoilRespawnDirty = false
         State.noRecoilStrength = 0
         applyNoRecoilInternal(0)
-        releaseRecoilRenderStep()
         State.noRecoilWarned = false
         State.noRecoilMode   = "off"
     end

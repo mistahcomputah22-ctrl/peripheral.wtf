@@ -1,10 +1,13 @@
 -- Behavioral tests for modules/combat/no_recoil.lua.
+--
+-- Camera path contract: the module hookfunctions the recoil processor
+-- object itself (Real hookfunction/isfunctionhooked/restorefunction).
+-- Tests drive the installed wrapper through env.hooks[fn].replacement and
+-- assert the harness hook table directly -- there is no mouse-counter
+-- queue and no render binding anymore.
 
 local H = require("./harness")
 local S = require("./support")
-
-local MOUSE_RAD_PER_PIXEL = math.rad(0.2)
-local DEFAULT_FOV_TAN = 2.7474774194546216
 
 local function makeCtx(setup)
     local env = H.newEnv()
@@ -61,22 +64,8 @@ local function makeFire(env, opts)
     return { fire = fire, impulse = impulse }
 end
 
-local function expectedMouse(dx, dy, sensitivity, zoom, aimSpeed)
-    sensitivity = sensitivity or 1
-    zoom = zoom or 1
-    aimSpeed = aimSpeed or 1
-    local px = (dx / MOUSE_RAD_PER_PIXEL) / zoom / aimSpeed
-    local py = (dy / MOUSE_RAD_PER_PIXEL) / zoom / aimSpeed
-    return -px / sensitivity, -py / sensitivity
-end
-
-local function fireFlush(env)
-    local binding = env.renderBindings["peripheral_no_recoil"]
-    H.truthy(binding, "render binding installed")
-    binding.fn()
-end
-
 local tests = {
+    -- 1: hook installed on the processor, state + status populated.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
@@ -87,12 +76,17 @@ local tests = {
         H.eq(State.noRecoilStrength, 1, "strength 100%")
         H.eq(State.cameraStep, cam.step, "step cached")
         H.eq(State.cameraRecoilUpvalIndex, 1, "upvalue index cached")
-        H.eq(State.originalCameraRecoil, cam.processor, "original cached")
+        H.eq(State.cameraProcessorHooked, cam.processor, "processor hooked")
+        H.truthy(type(State.cameraRecoilOriginal) == "function", "original copy cached")
         H.eq(State.cameraRotationData, cam.rot, "rotation table cached")
-        H.truthy(type(State.cameraRecoilWrapper) == "function", "wrapper built")
-        H.eq(env:getUpvalueValue(cam.step, 1), State.cameraRecoilWrapper, "wrapper installed")
-        H.eq(Ctx.Combat.recoilRenderBound, true, "render bound")
-        H.eq(env.renderBindings["peripheral_no_recoil"].priority, 9, "bind priority")
+        H.eq(State.cameraPitchKey, "Pitch", "pitch key resolved")
+        H.eq(State.cameraYawKey, "Yaw", "yaw key resolved")
+        H.eq(State.cameraRecoilName, "firearmrecoilprocess", "processor name cached")
+        H.eq(env.isfunctionhooked(cam.processor), true, "isfunctionhooked true")
+        H.truthy(env.hooks[cam.processor] ~= nil, "hook recorded")
+        -- hookfunction patches the function object, not the upvalue slot:
+        -- the slot still names the processor.
+        H.eq(env:getUpvalueValue(cam.step, 1), cam.processor, "slot untouched by hook")
         H.eq(State.noRecoilWatchdog, true, "watchdog started")
         H.truthy(S.contains(env.prints, "camera path"), "camera path print")
         S.contains(env.prints, "firearmrecoilprocess")
@@ -100,165 +94,139 @@ local tests = {
         local status = Ctx.Combat.getNoRecoilStatus()
         H.eq(status.mode, "camera", "status mode")
         H.eq(status.strength, 100, "status strength")
+        H.eq(status.processor, "firearmrecoilprocess", "status processor name")
         H.eq(status.processorSlot, 1, "status slot")
         H.eq(status.rotation, true, "status rotation")
-        H.eq(status.mouse, true, "status mouse")
+        H.eq(status.hooked, true, "status hooked")
         H.eq(status.applied, true, "status applied")
         H.eq(status.watchdog, true, "status watchdog")
     end,
 
+    -- 2: full strength never runs the recoil math; returns identity CFrame.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
         Ctx.Combat.applyNoRecoil(100)
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        local beforePitch, beforeYaw = cam.rot.Pitch, cam.rot.Yaw
-        local result = wrapper(0.016)
-        H.eq(result, "processor", "wrapper returns original result")
-        H.near(cam.rot.Pitch, beforePitch + cam.kick.pitch, 1e-9, "pitch kick applied by original")
-        H.near(cam.rot.Yaw, beforeYaw + cam.kick.yaw, 1e-9, "yaw kick applied by original")
-        H.eq(#env.mouseMoves, 0, "mouse not moved until render flush")
-        fireFlush(env)
-        H.eq(#env.mouseMoves, 1, "one mouse move queued")
-        local ex, ey = expectedMouse(-cam.kick.yaw, -cam.kick.pitch)
-        H.near(env.mouseMoves[1].x, ex, 1e-6, "mouse x counters yaw")
-        H.near(env.mouseMoves[1].y, ey, 1e-6, "mouse y counters pitch")
+        local hook = env.hooks[cam.processor]
+        H.truthy(hook ~= nil, "hook installed")
+        local result = hook.replacement(0.016)
+        H.eq(env.typeof(result), "CFrame", "full strength returns CFrame")
+        H.near(cam.rot.Pitch, 0, 1e-9, "pitch untouched")
+        H.near(cam.rot.Yaw, 0, 1e-9, "yaw untouched")
+        -- The cached original is the real function: calling it runs the math.
+        local origResult = Ctx.State.cameraRecoilOriginal(0.016)
+        H.eq(origResult, "processor", "original copy runs real processor")
+        H.near(cam.rot.Pitch, cam.kick.pitch, 1e-9, "original mutated pitch")
+        H.near(cam.rot.Yaw, cam.kick.yaw, 1e-9, "original mutated yaw")
     end,
 
+    -- 3: partial strength scales the Pitch/Yaw delta by the keep fraction.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
         Ctx.Combat.applyNoRecoil(50)
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        wrapper(0.016)
-        fireFlush(env)
-        H.eq(#env.mouseMoves, 1, "50 percent mouse move")
-        local ex, ey = expectedMouse(-cam.kick.yaw * 0.5, -cam.kick.pitch * 0.5)
-        H.near(env.mouseMoves[1].x, ex, 1e-6, "50 percent x")
-        H.near(env.mouseMoves[1].y, ey, 1e-6, "50 percent y")
-        H.near(cam.rot.Pitch, cam.kick.pitch, 1e-9, "50 percent camera kick visible")
+        local hook = env.hooks[cam.processor]
+        local result = hook.replacement(0.016)
+        H.eq(result, "processor", "partial returns original result")
+        H.near(cam.rot.Pitch, cam.kick.pitch * 0.5, 1e-9, "pitch half")
+        H.near(cam.rot.Yaw, cam.kick.yaw * 0.5, 1e-9, "yaw half")
     end,
 
-    function()
-        local Ctx, env = makeCtx()
-        local cam = makeCamera(env)
-        Ctx.Combat.applyNoRecoil(100)
-        env.mouseSensitivity = 2
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        wrapper(0.016)
-        fireFlush(env)
-        local ex, ey = expectedMouse(-cam.kick.yaw, -cam.kick.pitch, 2)
-        H.near(env.mouseMoves[1].x, ex, 1e-6, "sensitivity halves x")
-        H.near(env.mouseMoves[1].y, ey, 1e-6, "sensitivity halves y")
-    end,
-
-    function()
-        local Ctx, env = makeCtx()
-        local cam = makeCamera(env)
-        Ctx.Combat.applyNoRecoil(100)
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        for _ = 1, 200 do wrapper(0.016) end
-        fireFlush(env)
-        H.eq(#env.mouseMoves, 1, "accumulated queue flushed once")
-        local x, y = env.mouseMoves[1].x, env.mouseMoves[1].y
-        local radMag = math.sqrt((x * MOUSE_RAD_PER_PIXEL) ^ 2 + (y * MOUSE_RAD_PER_PIXEL) ^ 2)
-        H.near(radMag, math.rad(35), 1e-5, "queue capped at 35 degrees")
-    end,
-
-    function()
-        local Ctx, env = makeCtx()
-        local cam = makeCamera(env)
-        Ctx.Combat.applyNoRecoil(100)
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        wrapper(0.016)
-        env.advance(0.4)
-        fireFlush(env)
-        H.eq(#env.mouseMoves, 0, "expired queue dropped without mouse move")
-        wrapper(0.016)
-        fireFlush(env)
-        H.eq(#env.mouseMoves, 1, "new queue after expiry flushes")
-        local ex, ey = expectedMouse(-cam.kick.yaw, -cam.kick.pitch)
-        H.near(env.mouseMoves[1].x, ex, 1e-6, "new queue x only")
-        H.near(env.mouseMoves[1].y, ey, 1e-6, "new queue y only")
-    end,
-
-    function()
-        local Ctx, env = makeCtx()
-        local cam = makeCamera(env)
-        Ctx.Combat.applyNoRecoil(100)
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        wrapper(0.016)
-        env.globals.mousemoverel = function() error("mouse locked") end
-        fireFlush(env)
-        H.near(cam.rot.Pitch, 0, 1e-9, "failed mouse rolls pitch back")
-        H.near(cam.rot.Yaw, 0, 1e-9, "failed mouse rolls yaw back")
-    end,
-
+    -- 4: delta scaling keeps the existing offset, it does not zero absolute values.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
         Ctx.Combat.applyNoRecoil(50)
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        wrapper(0.016)
-        env.globals.mousemoverel = function() error("mouse locked") end
-        fireFlush(env)
-        H.near(cam.rot.Pitch, cam.kick.pitch * 0.5, 1e-9, "failed mouse leaves half pitch")
-        H.near(cam.rot.Yaw, cam.kick.yaw * 0.5, 1e-9, "failed mouse leaves half yaw")
+        cam.rot.Pitch = 5
+        cam.rot.Yaw = -2
+        local hook = env.hooks[cam.processor]
+        hook.replacement(0.016)
+        H.near(cam.rot.Pitch, 5 + cam.kick.pitch * 0.5, 1e-9, "pitch delta scaled, base kept")
+        H.near(cam.rot.Yaw, -2 + cam.kick.yaw * 0.5, 1e-9, "yaw delta scaled, base kept")
     end,
 
+    -- 5: repeated calls accumulate correctly at partial strength.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
-        env.globals.mousemoverel = nil
-        local ok = Ctx.Combat.applyNoRecoil(100)
-        H.eq(ok, true, "camera path works without mouse")
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        wrapper(0.016)
-        H.near(cam.rot.Pitch, 0, 1e-9, "direct rollback pitch")
-        H.near(cam.rot.Yaw, 0, 1e-9, "direct rollback yaw")
-        H.eq(#env.mouseMoves, 0, "no mouse moves")
-        local status = Ctx.Combat.getNoRecoilStatus()
-        H.eq(status.mouse, false, "status mouse false")
-        H.eq(status.applied, true, "status still applied")
+        Ctx.Combat.applyNoRecoil(50)
+        local hook = env.hooks[cam.processor]
+        for _ = 1, 3 do hook.replacement(0.016) end
+        H.near(cam.rot.Pitch, cam.kick.pitch * 1.5, 1e-9, "three half kicks pitch")
+        H.near(cam.rot.Yaw, cam.kick.yaw * 1.5, 1e-9, "three half kicks yaw")
     end,
 
+    -- 6: strength changes take effect on the existing hook immediately.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
-        env.globals.mousemoverel = nil
-        Ctx.Combat.applyNoRecoil(25)
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        wrapper(0.016)
-        H.near(cam.rot.Pitch, cam.kick.pitch * 0.75, 1e-9, "direct rollback partial pitch")
-        H.near(cam.rot.Yaw, cam.kick.yaw * 0.75, 1e-9, "direct rollback partial yaw")
+        Ctx.Combat.applyNoRecoil(50)
+        local hook = env.hooks[cam.processor]
+        hook.replacement(0.016)
+        H.near(cam.rot.Pitch, cam.kick.pitch * 0.5, 1e-9, "half kick")
+        Ctx.Combat.applyNoRecoil(100)
+        H.eq(env.isfunctionhooked(cam.processor), true, "still hooked after upgrade")
+        H.eq(env.hooks[cam.processor], hook, "same hook object reused")
+        hook.replacement(0.016)
+        H.near(cam.rot.Pitch, cam.kick.pitch * 0.5, 1e-9, "full strength adds nothing")
+        H.near(cam.rot.Yaw, cam.kick.yaw * 0.5, 1e-9, "full strength yaw adds nothing")
     end,
 
+    -- 7: zero restores the hook; the processor runs stock again.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
         Ctx.Combat.applyNoRecoil(100)
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        H.eq(wrapper(0.016), "processor", "wrapped call result")
-        fireFlush(env)
-        H.eq(#env.mouseMoves, 1, "first flush moved once")
-        local orig = Ctx.State.originalCameraRecoil
-        local captured = cam.rot
-        -- Strength zero wrapper delegates without queuing.
-        Ctx.State.noRecoilStrength = 0
-        local p = captured.Pitch
-        wrapper(0.016)
-        H.near(captured.Pitch, p + cam.kick.pitch, 1e-9, "zero strength delegates")
-        fireFlush(env)
-        H.eq(#env.mouseMoves, 1, "zero strength adds no queued mouse")
-        H.eq(Ctx.State.originalCameraRecoil, orig, "original retained")
+        Ctx.Combat.applyNoRecoil(0)
+        H.eq(Ctx.State.noRecoilMode, "off", "off after zero")
+        H.eq(Ctx.State.noRecoilWatchdog, false, "watchdog off")
+        H.eq(Ctx.State.noRecoilStrength, 0, "strength reset")
+        H.eq(env.isfunctionhooked(cam.processor), false, "hook removed")
+        H.eq(env.hooks[cam.processor], nil, "hook table cleared")
+        H.eq(Ctx.State.cameraProcessorHooked, nil, "hooked state cleared")
+        H.eq(Ctx.State.cameraRecoilOriginal, nil, "original state cleared")
+        H.eq(env:getUpvalueValue(cam.step, 1), cam.processor, "slot still names processor")
+        cam.processor(0.016)
+        H.near(cam.rot.Pitch, cam.kick.pitch, 1e-9, "restored processor runs stock")
     end,
 
+    -- 8: reapply after off re-hooks and restarts the watchdog.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
         Ctx.Combat.applyNoRecoil(100)
-        local oldStep, oldProcessor = cam.step, cam.processor
-        local oldWrapper = Ctx.State.cameraRecoilWrapper
+        Ctx.Combat.applyNoRecoil(0)
+        H.eq(Ctx.Combat.applyNoRecoil(100), true, "reapply after off")
+        H.eq(env.isfunctionhooked(cam.processor), true, "re-hooked")
+        H.eq(Ctx.State.noRecoilWatchdog, true, "watchdog restarted")
+        local hook = env.hooks[cam.processor]
+        hook.replacement(0.016)
+        H.near(cam.rot.Pitch, 0, 1e-9, "full disable again")
+    end,
+
+    -- 9: cleanup removes the hook and leaves the watchdog inert.
+    function()
+        local Ctx, env = makeCtx()
+        local cam = makeCamera(env)
+        Ctx.Combat.applyNoRecoil(100)
+        local hook = env.hooks[cam.processor]
+        hook.replacement(0.016)
+        Ctx.Combat.cleanupNoRecoil()
+        H.eq(Ctx.State.noRecoilStrength, 0, "cleanup clears strength")
+        H.eq(Ctx.State.noRecoilMode, "off", "cleanup mode off")
+        H.eq(Ctx.State.noRecoilWatchdog, false, "cleanup watchdog false")
+        H.eq(env.isfunctionhooked(cam.processor), false, "cleanup removes hook")
+        H.eq(Ctx.State.cameraProcessorHooked, nil, "cleanup clears hooked")
+        env.advance(2)
+        H.eq(env.isfunctionhooked(cam.processor), false, "cleanup watchdog inert")
+    end,
+
+    -- 10: camera swap under the same Step re-hooks the new processor.
+    function()
+        local Ctx, env = makeCtx()
+        local cam = makeCamera(env)
+        Ctx.Combat.applyNoRecoil(100)
+        H.eq(env.isfunctionhooked(cam.processor), true, "old processor hooked")
 
         local newRot = { Pitch = 0, Yaw = 0 }
         local newProcessor = function(dt)
@@ -275,81 +243,108 @@ local tests = {
         env.cameras["Character"] = { Step = newStep }
 
         H.eq(Ctx.Combat.applyNoRecoil(100), true, "relookup succeeds")
-        H.eq(env:getUpvalueValue(oldStep, 1), oldProcessor, "old step restored")
+        H.eq(env.isfunctionhooked(cam.processor), false, "old processor unhooked")
         H.eq(Ctx.State.cameraStep, newStep, "new step cached")
-        H.eq(Ctx.State.originalCameraRecoil, newProcessor, "new original cached")
+        H.eq(Ctx.State.cameraProcessorHooked, newProcessor, "new processor hooked")
         H.eq(Ctx.State.cameraRotationData, newRot, "new rotation cached")
-        local newWrapper = Ctx.State.cameraRecoilWrapper
-        H.truthy(newWrapper ~= oldWrapper, "new wrapper built")
-        H.eq(env:getUpvalueValue(newStep, 1), newWrapper, "new wrapper installed")
-        newWrapper(0.016)
-        fireFlush(env)
-        local ex, ey = expectedMouse(0, -0.03)
-        H.near(env.mouseMoves[#env.mouseMoves].x, ex, 1e-6, "new camera queue x")
-        H.near(env.mouseMoves[#env.mouseMoves].y, ey, 1e-6, "new camera queue y")
+        H.eq(Ctx.State.cameraRecoilUpvalIndex, 1, "new slot cached")
+        local newHook = env.hooks[newProcessor]
+        H.truthy(newHook ~= nil, "new hook recorded")
+        newHook.replacement(0.016)
+        H.near(newRot.Pitch, 0, 1e-9, "new camera full disable")
     end,
 
+    -- 11: watchdog re-hooks when something restores the function.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
         Ctx.Combat.applyNoRecoil(100)
         H.eq(Ctx.State.noRecoilWatchdog, true, "watchdog on")
-        -- Game overwrites the hooked upvalue: watchdog reasserts.
-        env.setupvalue(cam.step, 1, cam.processor)
-        H.truthy(env:getUpvalueValue(cam.step, 1) ~= Ctx.State.cameraRecoilWrapper, "hook removed")
+        env.restorefunction(cam.processor)
+        H.eq(env.isfunctionhooked(cam.processor), false, "hook torn out")
         env.advance(1)
-        H.eq(env:getUpvalueValue(cam.step, 1), Ctx.State.cameraRecoilWrapper, "watchdog reasserted")
+        H.eq(env.isfunctionhooked(cam.processor), true, "watchdog re-hooked")
+        H.eq(Ctx.State.cameraProcessorHooked, cam.processor, "hooked state intact")
+        local hook = env.hooks[cam.processor]
+        hook.replacement(0.016)
+        H.near(cam.rot.Pitch, 0, 1e-9, "re-hooked wrapper disables")
         local pendingBefore = #env.scheduler.pending
         Ctx.Combat.applyNoRecoil(90)
         H.eq(#env.scheduler.pending, pendingBefore, "no duplicate watchdog")
     end,
 
+    -- 12: stopped watchdog stays quiet; status reflects off.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
         Ctx.Combat.applyNoRecoil(100)
         Ctx.Combat.applyNoRecoil(0)
-        H.eq(Ctx.State.noRecoilMode, "off", "off after zero")
-        H.eq(Ctx.State.noRecoilWatchdog, false, "watchdog off")
-        H.eq(Ctx.State.noRecoilStrength, 0, "strength reset")
-        H.eq(env:getUpvalueValue(cam.step, 1), cam.processor, "camera hook restored")
-        H.eq(Ctx.Combat.recoilRenderBound, true, "binding retained until cleanup")
-        H.truthy(env.renderBindings["peripheral_no_recoil"] ~= nil, "binding kept for re-enable")
-        env.setupvalue(cam.step, 1, "stale")
+        H.eq(env.isfunctionhooked(cam.processor), false, "unhooked after off")
         env.advance(2)
-        H.eq(env:getUpvalueValue(cam.step, 1), "stale", "stopped watchdog does not reassert")
+        H.eq(env.isfunctionhooked(cam.processor), false, "stopped watchdog does not re-hook")
         local status = Ctx.Combat.getNoRecoilStatus()
         H.eq(status.mode, "off", "status off")
         H.eq(status.applied, false, "status not applied")
         H.eq(status.strength, 0, "status strength zero")
         H.eq(status.watchdog, false, "status watchdog off")
-
-        -- Restart watchdog on a fresh apply.
-        env.setupvalue(cam.step, 1, cam.processor)
-        H.eq(Ctx.Combat.applyNoRecoil(100), true, "reapply after off")
-        H.eq(Ctx.State.noRecoilWatchdog, true, "watchdog restarted")
-        env.setupvalue(cam.step, 1, cam.processor)
-        env.advance(1)
-        H.eq(env:getUpvalueValue(cam.step, 1), Ctx.State.cameraRecoilWrapper, "new watchdog reasserts")
+        H.eq(status.hooked, false, "status not hooked")
     end,
 
+    -- 13: regression guard -- no mouse movement, no render binding.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
         Ctx.Combat.applyNoRecoil(100)
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        wrapper(0.016)
-        Ctx.Combat.cleanupNoRecoil()
-        H.eq(Ctx.State.noRecoilStrength, 0, "cleanup clears strength")
-        H.eq(Ctx.State.noRecoilMode, "off", "cleanup mode off")
-        H.eq(Ctx.State.noRecoilWatchdog, false, "cleanup watchdog false")
-        H.eq(env:getUpvalueValue(cam.step, 1), cam.processor, "cleanup restores step")
-        H.eq(Ctx.Combat.recoilRenderBound, false, "cleanup unbound")
-        H.eq(env.renderBindings["peripheral_no_recoil"], nil, "cleanup removed binding")
-        env.advance(2)
-        H.eq(env:getUpvalueValue(cam.step, 1), cam.processor, "cleanup watchdog inert")
+        local hook = env.hooks[cam.processor]
+        hook.replacement(0.016)
+        hook.replacement(0.016)
+        env.advance(1)
+        H.eq(#env.mouseMoves, 0, "no mouse moves")
+        H.eq(env.renderBindings["peripheral_no_recoil"], nil, "no render binding")
+        H.eq(Ctx.Combat.recoilRenderBound, nil, "no bound flag")
+        H.eq(Ctx.Combat.recoilRenderConn, nil, "no render connection")
     end,
 
+    -- 14: watchdog notices a rebuilt Character camera and re-hooks.
+    function()
+        local Ctx, env = makeCtx()
+        local cam = makeCamera(env)
+        Ctx.Combat.applyNoRecoil(100)
+        H.eq(env.isfunctionhooked(cam.processor), true, "old hooked")
+
+        local newRot = { Pitch = 0, Yaw = 0 }
+        local newProcessor = function(dt)
+            newRot.Pitch += 0.03
+            return "newproc"
+        end
+        env:setFunctionName(newProcessor, "firearmRecoilProcess")
+        env:setUpvalues(newProcessor, { env:uv(newRot, "rotation") })
+        local newStep = function(dt)
+            newProcessor(dt)
+        end
+        env:setFunctionName(newStep, "Step")
+        env:setUpvalues(newStep, { env:uv(newProcessor, "firearmRecoilProcess") })
+        env.cameras["Character"] = { Step = newStep }
+
+        env.advance(1)
+        H.eq(env.isfunctionhooked(cam.processor), false, "old processor released")
+        H.eq(env.isfunctionhooked(newProcessor), true, "new processor hooked")
+        H.eq(Ctx.State.cameraStep, newStep, "step cache updated")
+    end,
+
+    -- 15: reapply at the same strength is idempotent (hook object kept).
+    function()
+        local Ctx, env = makeCtx()
+        local cam = makeCamera(env)
+        Ctx.Combat.applyNoRecoil(100)
+        local firstHook = env.hooks[cam.processor]
+        Ctx.Combat.applyNoRecoil(100)
+        H.eq(env.hooks[cam.processor], firstHook, "same hook kept on reapply")
+        H.eq(env.isfunctionhooked(cam.processor), true, "still hooked")
+        H.eq(Ctx.State.cameraProcessorHooked, cam.processor, "hooked state stable")
+    end,
+
+    -- 16: RecoilData proxy path.
     function()
         local Ctx, env = makeCtx()
         env.cameras["Character"] = nil
@@ -389,6 +384,7 @@ local tests = {
         H.eq(Ctx.Combat.getNoRecoilStatus().applied, false, "status not applied after disable")
     end,
 
+    -- 17: RecoilData swapped by the game while proxied.
     function()
         local Ctx, env = makeCtx()
         env.cameras["Character"] = nil
@@ -411,6 +407,7 @@ local tests = {
         H.eq(inner.RecoilData, fresh, "replacement restored, not stale table")
     end,
 
+    -- 18: path priority -- RecoilData over Fire, camera over both.
     function()
         local Ctx, env = makeCtx()
         env.cameras["Character"] = nil
@@ -443,6 +440,7 @@ local tests = {
         H.eq(Ctx.State.noRecoilFireSlot, 9, "slot metadata retained")
     end,
 
+    -- 19: Fire impulse scaling.
     function()
         local Ctx, env = makeCtx()
         env.cameras["Character"] = nil
@@ -479,6 +477,7 @@ local tests = {
         H.eq(Ctx.State.noRecoilMode, "off", "mode off")
     end,
 
+    -- 20: stripped fire falls back to slot 9.
     function()
         local Ctx, env = makeCtx()
         env.cameras["Character"] = nil
@@ -495,6 +494,7 @@ local tests = {
         H.eq(result.Nested.Label, "keep", "strings survive keep=0")
     end,
 
+    -- 21: metadata scoring picks the impulse slot.
     function()
         local Ctx, env = makeCtx()
         env.cameras["Character"] = nil
@@ -505,6 +505,7 @@ local tests = {
         H.eq(Ctx.State.recoilUpvalIndex, 9, "impulse name scored over recoil-name")
     end,
 
+    -- 22: no path warns once, later success clears the flag.
     function()
         local Ctx, env = makeCtx()
         local ok = Ctx.Combat.applyNoRecoil(100)
@@ -522,6 +523,7 @@ local tests = {
         H.eq(Ctx.State.noRecoilWarned, false, "warn flag reset on success")
     end,
 
+    -- 23: input coercion and clamping.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
@@ -539,39 +541,47 @@ local tests = {
         H.truthy(cam.rot ~= nil, "fixture alive")
     end,
 
-    function()
-        local Ctx, env = makeCtx()
-        makeCamera(env)
-        local rs = env.RunService
-        rawset(rs, "BindToRenderStep", nil)
-        H.eq(Ctx.Combat.applyNoRecoil(100), true, "render fallback applies")
-        H.eq(env.renderBindings["peripheral_no_recoil"], nil, "no bind entry")
-        H.eq(Ctx.Combat.recoilRenderBound, true, "bound flag true")
-        H.truthy(Ctx.Combat.recoilRenderConn ~= nil, "render connection set")
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        wrapper(0.016)
-        rs.RenderStepped:Fire()
-        H.eq(#env.mouseMoves, 1, "RenderStepped flushes queue")
-        Ctx.Combat.cleanupNoRecoil()
-        H.eq(Ctx.Combat.recoilRenderConn, nil, "render conn released")
-        H.eq(Ctx.Combat.recoilRenderBound, false, "bound false after cleanup")
-    end,
-
+    -- 24: camera path leaves RecoilData and Fire untouched.
     function()
         local Ctx, env = makeCtx()
         local cam = makeCamera(env)
-        Ctx.Combat.applyNoRecoil(100)
-        -- Zooming camera scales FOV ratio into mouse movement.
-        local char = Ctx.Services.LocalPlayer.Character
-        rawset(char, "Zooming", true)
-        local fov = 70
-        -- No camera.Instance set unless findCameraRecoil assigned cameraInstance = camera table; harness plain table has no Instance -> returns 1.
-        local wrapper = Ctx.State.cameraRecoilWrapper
-        wrapper(0.016)
-        fireFlush(env)
-        local ex, ey = expectedMouse(-cam.kick.yaw, -cam.kick.pitch)
-        H.near(env.mouseMoves[1].x, ex, 1e-6, "zoom fallback ratio 1")
-        H.near(env.mouseMoves[1].y, ey, 1e-6, "zoom fallback ratio 1 y")
+        local fire = makeFire(env)
+        local inner = { RecoilData = { KickUpSpeed = 1.0 } }
+        rawset(Ctx.Services.LocalPlayer.Character, "EquippedItem", inner)
+        H.eq(Ctx.Combat.applyNoRecoil(100), true, "camera applies")
+        H.eq(Ctx.State.noRecoilMode, "camera", "camera wins")
+        H.eq(env.isfunctionhooked(cam.processor), true, "processor hooked")
+        H.near(inner.RecoilData.KickUpSpeed, 1.0, 1e-9, "recoil data untouched")
+        H.eq(env:getUpvalueValue(fire.fire, 9), fire.impulse, "fire untouched")
+    end,
+
+    -- 25: obfuscator-renamed rotation keys resolve case-insensitively.
+    function()
+        local Ctx, env = makeCtx()
+        local rot = { pitch = 0, yaw = 0 }
+        local kick = { pitch = 0.02, yaw = 0.01 }
+        local processor = function(dt)
+            rot.pitch += kick.pitch
+            rot.yaw += kick.yaw
+            return "processor"
+        end
+        env:setFunctionName(processor, "firearmRecoilProcess")
+        env:setUpvalues(processor, { env:uv(rot, "rotation") })
+        local step = function(dt)
+            processor(dt)
+            return "step"
+        end
+        env:setFunctionName(step, "Step")
+        env:setUpvalues(step, { env:uv(processor, "firearmRecoilProcess") })
+        env.cameras["Character"] = { Step = step }
+
+        H.eq(Ctx.Combat.applyNoRecoil(50), true, "renamed keys apply")
+        H.eq(Ctx.State.cameraPitchKey, "pitch", "pitch key resolved")
+        H.eq(Ctx.State.cameraYawKey, "yaw", "yaw key resolved")
+        local hook = env.hooks[processor]
+        hook.replacement(0.016)
+        H.near(rot.pitch, kick.pitch * 0.5, 1e-9, "half pitch on renamed key")
+        H.near(rot.yaw, kick.yaw * 0.5, 1e-9, "half yaw on renamed key")
     end,
 }
 

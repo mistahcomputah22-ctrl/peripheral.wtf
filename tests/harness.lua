@@ -1050,6 +1050,18 @@ function H.newEnv()
     env.sethiddenproperty = function() end
     env.gethiddenproperty = function() end
 
+    -- Executor function-hooking mocks. hookfunction records the replacement
+    -- and returns a copy that runs the original target's behavior; tests
+    -- drive the installed wrapper via env.hooks[fn].replacement.
+    env.hooks = {}
+    env.hookfunction = function(target, replacement)
+        local copy = function(...) return target(...) end
+        env.hooks[target] = { replacement = replacement, copy = copy }
+        return copy
+    end
+    env.isfunctionhooked = function(fn) return env.hooks[fn] ~= nil end
+    env.restorefunction = function(fn) env.hooks[fn] = nil end
+
     -- Services and game tree ---------------------------------------------------
     local game = newInstance("DataModel", { Name = "game" })
 
@@ -1368,6 +1380,9 @@ function H.newEnv()
             filtergc = env.filtergc,
             getrawmetatable = env.getrawmetatable,
             setreadonly = env.setreadonly,
+            hookfunction = env.hookfunction,
+            isfunctionhooked = env.isfunctionhooked,
+            restorefunction = env.restorefunction,
             getnamecallmethod = env.getnamecallmethod,
             getupvalue = env.getupvalue,
             setupvalue = env.setupvalue,
