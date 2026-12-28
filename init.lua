@@ -278,9 +278,7 @@ local function Cleanup()
     if State.Connections.lightingConn2      then State.Connections.lightingConn2:Disconnect() end
     if State.Connections.playerAddedConn    then State.Connections.playerAddedConn:Disconnect() end
     if State.Connections.playerRemovingConn then State.Connections.playerRemovingConn:Disconnect() end
-    if Ctx.World and Ctx.World.cleanupWallbang then
-        pcall(Ctx.World.cleanupWallbang)
-    elseif Ctx.World and Ctx.World.stopWallbangTagging then
+    if Ctx.World and Ctx.World.stopWallbangTagging then
         pcall(Ctx.World.stopWallbangTagging)
     end
     if State.Connections.charAppearedConn   then State.Connections.charAppearedConn:Disconnect() end

@@ -128,10 +128,9 @@ return function(Ctx)
         equipAnywhere       = false,
         equipAnywhereHooked = false,
 
-        -- Max muzzle offset (studs) the wallbang origin search may use to
-        -- regain line of sight. Consumed by silent_aim's Fire hook via
-        -- World.findWallbangOrigin.
-        wallbangShift   = 16,
+        magicEnabled    = false,
+        magicRange      = 1500,
+        magicScanRadius = 8,
 
         originalUsername = LocalPlayer.Name,
         spoofedUsername  = LocalPlayer.Name,
@@ -276,6 +275,26 @@ return function(Ctx)
             VisibleCheck  = true,
             TeamCheck     = true,
             FireRate      = 0,
+        },
+
+        MagicAim = {
+            on             = false,
+            fov            = 250,
+            ignoreFov      = false,
+            maxDist        = 1200,
+            maxBend        = 180,
+            part           = "Head",
+            visCheck       = false,
+            dropComp       = true,
+            bulletSpeed    = 0,
+            killSpread     = true,
+            originShift    = true,
+            redirectChance = 100,
+        },
+
+        MagicBullet = {
+            searchRadius = 10,
+            forwardNudge = 1,
         },
 
         Wallbang = { Enabled = false },
