@@ -154,7 +154,11 @@ return function(Ctx)
     local function mouseMoveRad(x, y)
         if type(mousemoverel) ~= "function" then return false end
         local sensitivity = getMouseSensitivity()
-        if not sensitivity then return false end
+        if not sensitivity then
+            -- Some environments deny the UserSettings read; aim with unit
+            -- sensitivity rather than silently never moving the mouse.
+            sensitivity = 1
+        end
         local rad       = math.rad(0.2)
         local zoom      = getZoomMultiplier()
         local aimSpeed  = getAimSpeedFraction()

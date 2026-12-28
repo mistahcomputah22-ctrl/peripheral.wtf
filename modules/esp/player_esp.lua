@@ -212,8 +212,8 @@ return function(Ctx)
         if data.ChildAddedConn        then data.ChildAddedConn:Disconnect() end
         if data.FolderRemovedConn     then data.FolderRemovedConn:Disconnect() end
 
-        if data.Root then pcall(function() cache.invalidate(data.Root) end) end
-        if data.Head then pcall(function() cache.invalidate(data.Head) end) end
+        -- No visibility-cache to invalidate here: the weak-keyed
+        -- VisibilityCache sweep in the render loop handles staleness.
         if data.Highlight then data.Highlight:Destroy() end
 
         for i = 1, #data._drawList do
@@ -258,8 +258,6 @@ return function(Ctx)
             end
             local newRoot = character:FindFirstChild("HumanoidRootPart")
             local newHead = character:FindFirstChild("Head")
-            if data.Root and data.Root.Parent and newRoot then pcall(function() cache.replace(data.Root, newRoot) end) end
-            if data.Head and data.Head.Parent and newHead then pcall(function() cache.replace(data.Head, newHead) end) end
             data.Character = character
             data.Humanoid  = character:FindFirstChildOfClass("Humanoid")
             data.Root      = newRoot
@@ -267,10 +265,22 @@ return function(Ctx)
             data._chamVis  = true
             data._nextChamVis = 0
             if data.Highlight then
-                data.Highlight.Parent  = character
-                data.Highlight.Enabled = globals.Chams.Enabled
-                data._highlightOn      = globals.Chams.Enabled
-                data._allHidden        = false
+                -- A model destroyed out from under us leaves the Highlight
+                -- parent-locked; recreate instead of throwing every respawn.
+                local hl = data.Highlight
+                if not pcall(function() hl.Parent = character end) then
+                    hl = Instance.new("Highlight")
+                    hl.FillColor           = globals.Chams.Color
+                    hl.FillTransparency    = globals.Chams.FillTransparency
+                    hl.OutlineColor        = globals.Chams.OutlineColor
+                    hl.OutlineTransparency = globals.Chams.OutlineTransparency
+                    hl.Enabled             = false
+                    pcall(function() hl.Parent = character end)
+                    data.Highlight = hl
+                end
+                hl.Enabled        = globals.Chams.Enabled
+                data._highlightOn = globals.Chams.Enabled
+                data._allHidden   = false
             end
             if not (data.Humanoid and data.Root and data.Head) then
                 local conn
@@ -299,8 +309,12 @@ return function(Ctx)
             data.Root      = nil
             data.Head      = nil
             if data.Highlight then
-                data.Highlight.Enabled = false
-                data.Highlight.Parent  = nil
+                -- ChildRemoved fires after Destroy(): unparenting a locked
+                -- Highlight throws, which would skip the cache clears below.
+                pcall(function()
+                    data.Highlight.Enabled = false
+                    data.Highlight.Parent  = nil
+                end)
             end
             data._highlightOn = false
             State.HealthCache[player.UserId] = nil
@@ -391,8 +405,9 @@ return function(Ctx)
             local uid     = rawget(obj, "UserId")
             local health  = rawget(obj, "Health")
             local isDead  = rawget(obj, "IsDead")
-            local rootRef = rawget(obj, "RootPart") or rawget(obj, "HumanoidRootPart")
-            if typeof(rootRef) == "Instance" and not cache.iscached(rootRef) then continue end
+            -- No Instance liveness check here: filtergc hits reference
+            -- live game tables, and dead characters fail the Health/IsDead
+            -- gates below anyway.
             if type(uid) == "number"
                 and type(health) == "table"
                 and type(rawget(health, "Value")) == "number"
@@ -417,8 +432,13 @@ return function(Ctx)
         if cacheRebuildPending then return end
         cacheRebuildPending = true
         task.delay(delay, function()
-            rebuildAR2CharacterCache()
+            -- Clear the flag even if the rebuild throws, or every later
+            -- schedule call is a silent no-op forever.
+            local ok, err = pcall(rebuildAR2CharacterCache)
             cacheRebuildPending = false
+            if not ok then
+                warn("[peripheral.wtf] AR2 character cache rebuild: " .. tostring(err))
+            end
         end)
     end
 

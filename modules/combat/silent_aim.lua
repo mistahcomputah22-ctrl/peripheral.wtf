@@ -39,6 +39,10 @@ return function(Ctx)
     local ORIGIN_STEPS  = 8
     local TAU           = math.pi * 2
 
+    -- One pending KillSay connection per victim humanoid. Weak keys let
+    -- destroyed humanoids (and their conns) garbage-collect.
+    local pendingKillConns = setmetatable({}, { __mode = "k" })
+
     local function findClearOrigin(origin, targetPos, maxRadius, targetChar)
         local rp = originRP
         _originFilter[1] = LocalPlayer.Character
@@ -543,13 +547,18 @@ return function(Ctx)
 
                     if globals.KillSay.Enabled and model then
                         local humanoid = model:FindFirstChildOfClass("Humanoid")
-                        if humanoid and humanoid.Health > 0 then
+                        -- Arm at most one Died listener per victim, or N
+                        -- pre-death shots fire N chat messages on death.
+                        if humanoid and humanoid.Health > 0
+                            and not pendingKillConns[humanoid] then
                             local victimName = model.Name
                             local conn
                             conn = humanoid.Died:Connect(function()
                                 conn:Disconnect()
+                                pendingKillConns[humanoid] = nil
                                 sendKillSay(chatLib, victimName)
                             end)
+                            pendingKillConns[humanoid] = conn
                         end
                     end
                 end

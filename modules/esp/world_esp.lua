@@ -120,6 +120,9 @@ return function(Ctx)
         corpseConns[#corpseConns + 1] = corps.AncestryChanged:Connect(function()
             if not corps.Parent then
                 corpseListenerInstalled = false
+                -- The folder is gone: drop every corpse entry and its
+                -- Drawing, or they linger as hidden zombies until unload.
+                for corpse in pairs(State.CorpseESP) do RemoveCorpseESP(corpse) end
                 for _, conn in ipairs(corpseConns) do pcall(function() conn:Disconnect() end) end
                 table.clear(corpseConns)
             end
