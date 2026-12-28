@@ -346,4 +346,33 @@ return function(Ctx)
     function Perks.cleanup()
         Perks.apply(false)
     end
+
+    -- Force or unforce a single perk by name, independent of the master
+    -- "Force All Perks" toggle. Resolves the live character object each call
+    -- so it works whether or not the master toggle is on.
+    function Perks.forcePerk(name, enabled)
+        if type(name) ~= "string" or name == "" then return false end
+        local Characters = getCharactersClass()
+        if not Characters then return false end
+        local obj = resolveCharObj(Characters)
+        if not obj or type(obj.ActivePerks) ~= "table" then return false end
+        local list = obj.ActivePerks
+        if enabled then
+            local found = false
+            for _, v in ipairs(list) do
+                if v == name then found = true break end
+            end
+            if not found then list[#list + 1] = name end
+        else
+            for i = #list, 1, -1 do
+                if list[i] == name then table.remove(list, i) end
+            end
+        end
+        pcall(function()
+            if obj.PerksChanged and obj.PerksChanged.Fire then
+                obj.PerksChanged:Fire()
+            end
+        end)
+        return true
+    end
 end

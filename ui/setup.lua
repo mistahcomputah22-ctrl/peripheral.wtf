@@ -626,6 +626,9 @@ return function(Ctx)
             end,
         })
         addToggle(MiscBox, "KillSayEnabled", "Kill Say", globals.KillSay.Enabled, function(v) globals.KillSay.Enabled = v end)
+        addToggle(MiscBox, "ForcePerksMisc", "Force All Perks", false, function(v)
+            if Ctx.Perks then Ctx.Perks.apply(v) end
+        end)
 
         local PlayerBox = col2:AddSection("Player")
         addToggle(PlayerBox, "NoMuzzleFlash", "No Muzzle Flash", false, function(v)
@@ -643,6 +646,28 @@ return function(Ctx)
         addToggle(PlayerBox, "ForcePerks", "Force All Perks", false, function(v)
             if Ctx.Perks then Ctx.Perks.apply(v) end
         end)
+
+        local PerkPickers = col2:AddSection("Perk Pickers")
+        local perkValues = {
+            "None",
+            "Athletic Gear", "Climbing Gear", "Padded Soles", "EventNinja",
+            "Electrolytes", "Energy Supplement", "Trauma Kit", "Mess Kit",
+            "Seasoning Kit", "Multivitamin Booster", "Transfusion Bag",
+            "Blood Vial", "Water Purification", "Gun Cleaning Kit",
+            "Sharpening Stone", "Blunt Griptape", "Scent Cover",
+            "Mechanics Toolset", "Fuel Syphon",
+        }
+        local pickerPrev = {}
+        for i = 1, 5 do
+            pickerPrev[i] = "None"
+            addList(PerkPickers, "PerkPicker" .. i, "Perk Picker " .. i, perkValues, "None", function(v)
+                if not Ctx.Perks then return end
+                local prev = pickerPrev[i]
+                if prev ~= "None" and prev ~= v then Ctx.Perks.forcePerk(prev, false) end
+                if v ~= "None" then Ctx.Perks.forcePerk(v, true) end
+                pickerPrev[i] = v
+            end)
+        end
     end
 
     local function buildSettingsTab(tab)
