@@ -103,7 +103,7 @@ return function(Ctx)
         local Bullets = getBulletsModule()
         if not Bullets or not Bullets.LocalHit then return end
 
-        localHitConn = Bullets.LocalHit:Connect(function(hitPart, weaponConfig, damageArg, position)
+        local function onLocalHit(hitPart, weaponConfig, damageArg, position)
             if not hitmarkerActive or not globals.Hitmarker.Enabled then return end
             if not hitPart or not hitPart.Parent then return end
 
@@ -119,10 +119,12 @@ return function(Ctx)
             local hum = charModel:FindFirstChildOfClass("Humanoid")
             if not hum then return end
 
-            -- Fire hitmarker (kill detection not available — victim health
+            -- Fire hitmarker (kill detection not available - victim health
             -- never syncs client-side, so always use normal color)
             fireHitmarker(false)
-        end))
+        end
+
+        localHitConn = Bullets.LocalHit:Connect(onLocalHit)
     end
 
     local function cleanupHitmarker()
