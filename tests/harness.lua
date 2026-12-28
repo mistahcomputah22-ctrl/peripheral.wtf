@@ -62,7 +62,9 @@ local function makeVectors(env)
             if m == 0 then return v3(0, 0, 0) end
             return v3(v.X / m, v.Y / m, v.Z / m)
         end
-        return nil
+        -- A function __index replaces the metatable-field lookup entirely,
+        -- so fall back to V3MT itself to keep Dot/Cross/Lerp/Abs callable.
+        return V3MT[k]
     end
     function V3MT.Dot(v, other) return v.X * other.X + v.Y * other.Y + v.Z * other.Z end
     function V3MT.Cross(v, other)

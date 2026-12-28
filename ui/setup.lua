@@ -474,12 +474,12 @@ return function(Ctx)
         addSlider(Trigger, "TriggerMaxDist", "Max Distance", 50, 5000, globals.Triggerbot.MaxDistance, function(v) globals.Triggerbot.MaxDistance = v end)
 
         local Magic = col2:AddSection("Magic Bullet & Wallbang")
-        addToggle(Magic, "MagicWallbang", "Magic Bullet / Wallbang", State.magicEnabled or globals.Wallbang.Enabled, function(v)
-            State.magicEnabled = v
-            globals.Wallbang.Enabled = v
-            if v then World.startWallbangTagging() else World.stopWallbangTagging() end
+        addToggle(Magic, "MagicWallbang", "Magic Bullet / Wallbang", globals.Wallbang.Enabled, function(v)
+            World.setWallbang(v)
         end)
-        addSlider(Magic, "MagicRange", "Max Range", 100, 3000, State.magicRange, function(v) State.magicRange = v end)
+        addSlider(Magic, "WallShift", "Wall Shift", 4, 64, State.wallbangShift, function(v)
+            State.wallbangShift = v
+        end, 1, " studs")
 
         local WepMods = col2:AddSection("Weapon Mods")
         addSlider(WepMods, "NoRecoilStrength", "No Recoil", 0, 100, math.floor((State.noRecoilStrength or 0) * 100 + 0.5),

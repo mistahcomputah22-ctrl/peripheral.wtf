@@ -3,16 +3,13 @@
 
 return function(Ctx)
     local Services         = Ctx.Services
-    local Players          = Services.Players
     local UserInputService = Services.UserInputService
     local Workspace        = Services.Workspace
     local ReplicatedStorage = Services.ReplicatedStorage
     local LocalPlayer      = Services.LocalPlayer
     local clamp            = Ctx.Math.clamp
     local huge             = math.huge
-    local V2               = Ctx.Math.V2
     local V3               = Ctx.Math.V3
-    local mfloor           = Ctx.Math.mfloor
     local mabs             = Ctx.Math.mabs
     local msqrt            = Ctx.Math.msqrt
     local Constants        = Ctx.Constants
@@ -23,145 +20,16 @@ return function(Ctx)
     local IsTeammate       = Ctx.ESP.IsTeammate
     local sendKillSay      = Ctx.Misc.sendKillSay
     local Combat           = Ctx.Combat
+    local World            = Ctx.World
     local Reflection       = Ctx.Reflection
     if type(Reflection) ~= "table" then
         error("[peripheral.wtf] core/reflection.lua must load before silent_aim.lua")
     end
     local readUpvalue      = Reflection.readUpvalue
 
-    local MagicAim    = globals.MagicAim
-    local MagicBullet = globals.MagicBullet
-
-    local originRP = RaycastParams.new()
-    originRP.FilterType = Enum.RaycastFilterType.Exclude
-    local _originFilter = {}
-    local ORIGIN_RADII  = { 3, 6 }
-    local ORIGIN_STEPS  = 8
-    local TAU           = math.pi * 2
-
     -- One pending KillSay connection per victim humanoid. Weak keys let
     -- destroyed humanoids (and their conns) garbage-collect.
     local pendingKillConns = setmetatable({}, { __mode = "k" })
-
-    local function findClearOrigin(origin, targetPos, maxRadius, targetChar)
-        local rp = originRP
-        _originFilter[1] = LocalPlayer.Character
-        _originFilter[2] = targetChar
-        rp.FilterDescendantsInstances = _originFilter
-
-        if not workspace:Raycast(origin, targetPos - origin, rp) then
-            return origin, true
-        end
-
-        -- 8 yaw steps x 2 radii (17 casts worst case instead of 65).
-        local best, bestD = origin, 0
-        for i = 0, ORIGIN_STEPS - 1 do
-            local yaw = (i / ORIGIN_STEPS) * TAU
-            local cx, cz = math.cos(yaw), math.sin(yaw)
-            for _, r in ipairs(ORIGIN_RADII) do
-                local c   = origin + V3(cx * r, r * 0.15, cz * r)
-                local hit = workspace:Raycast(c, targetPos - c, rp)
-                if not hit then return c, true end
-                if hit.Distance > bestD then bestD = hit.Distance; best = c end
-            end
-        end
-        return best, false
-    end
-
-    local MAGIC_VIS_PARAMS = RaycastParams.new()
-    MAGIC_VIS_PARAMS.FilterType = Enum.RaycastFilterType.Blacklist
-    local _magicVisFilter = {}
-
-    local function resolveMagicAim(origin, bulletSpeed)
-        if not MagicAim.on then return nil, nil end
-
-        local Camera   = Services.Camera
-        local camPos   = Camera.CFrame.Position
-        local mousePos = UserInputService:GetMouseLocation()
-        local bestDist = huge
-        local bestPart, bestModel
-
-        local Characters = Workspace:FindFirstChild("Characters")
-        if not Characters then return nil, nil end
-
-        for _, model in ipairs(Characters:GetChildren()) do
-            local plr = Players:GetPlayerFromCharacter(model)
-            if plr == LocalPlayer then continue end
-            local hum = model:FindFirstChildOfClass("Humanoid")
-            if not hum or hum.Health <= 0 then continue end
-
-            local part = model:FindFirstChild(MagicAim.part)
-                or model:FindFirstChild("Head")
-                or model:FindFirstChild("HumanoidRootPart")
-            if not part then continue end
-
-            local dist3D = (part.Position - camPos).Magnitude
-            if dist3D > MagicAim.maxDist then continue end
-
-            if MagicAim.visCheck then
-                _magicVisFilter[1] = LocalPlayer.Character
-                _magicVisFilter[2] = model
-                MAGIC_VIS_PARAMS.FilterDescendantsInstances = _magicVisFilter
-                if Workspace:Raycast(camPos, part.Position - camPos, MAGIC_VIS_PARAMS) then continue end
-            end
-
-            if not MagicAim.ignoreFov then
-                local sp, on = Camera:WorldToViewportPoint(part.Position)
-                if not on then continue end
-                local sd = (V2(sp.X, sp.Y) - mousePos).Magnitude
-                if sd > MagicAim.fov or sd >= bestDist then continue end
-                bestDist = sd; bestPart = part; bestModel = model
-            else
-                if dist3D >= bestDist then continue end
-                bestDist = dist3D; bestPart = part; bestModel = model
-            end
-        end
-
-        if not bestPart then return nil, nil end
-        if math.random(1, 100) > MagicAim.redirectChance then return nil, nil end
-
-        local speed    = MagicAim.bulletSpeed > 0 and MagicAim.bulletSpeed or bulletSpeed
-        local absGrav  = mabs(Constants.projectile_grav)
-        local finalPos = bestPart.Position
-
-        if MagicAim.dropComp then
-            local plr = Players:GetPlayerFromCharacter(bestModel)
-            local vel = plr and Combat.getSmoothedVelocity(plr) or V3(0, 0, 0)
-
-            local tFlight = (finalPos - origin).Magnitude / speed
-            for _ = 1, 64 do
-                local predicted = finalPos + vel * tFlight
-                local drop      = globals.BulletDropEnabled and (0.5 * absGrav * tFlight * tFlight) or 0
-                local aimPoint  = V3(predicted.X, predicted.Y + drop, predicted.Z)
-                local newT      = (aimPoint - origin).Magnitude / speed
-                local delta     = mabs(newT - tFlight)
-                tFlight = newT
-                if delta < 0.000015 then break end
-            end
-
-            local f    = finalPos + vel * tFlight
-            local drop = globals.BulletDropEnabled and (0.5 * absGrav * tFlight * tFlight) or 0
-            finalPos   = V3(f.X, f.Y + drop, f.Z)
-        end
-
-        if MagicAim.killSpread then
-            local sz = bestPart.Size and bestPart.Size * 0.3 or V3(0.3, 0.3, 0.3)
-            finalPos = finalPos + V3(
-                (math.random() - 0.5) * sz.X,
-                (math.random() - 0.5) * sz.Y,
-                (math.random() - 0.5) * sz.Z
-            )
-        end
-
-        local newOrigin = origin
-        if MagicAim.originShift then
-            local shifted, found = findClearOrigin(origin, finalPos, mfloor(MagicAim.maxBend / 10), bestModel)
-            if found then newOrigin = shifted end
-        end
-
-        finalPos = finalPos + (finalPos - newOrigin).Unit * MagicBullet.forwardNudge
-        return newOrigin, (finalPos - newOrigin).Unit
-    end
 
     local silentRP = RaycastParams.new()
     silentRP.FilterType = Enum.RaycastFilterType.Blacklist
@@ -234,7 +102,10 @@ return function(Ctx)
             local sdSq = sdx * sdx + sdy * sdy
             if sdSq > fovSq or sdSq >= bestSq then continue end
 
-            if sa.VisibleCheck then
+            -- Wallbang implies shooting targets WITHOUT line of sight, so
+            -- the visibility gate would filter out exactly the targets the
+            -- feature exists for. Skip it while wallbang is on.
+            if sa.VisibleCheck and not globals.Wallbang.Enabled then
                 _silentFilter[1] = LocalPlayer.Character
                 _silentFilter[2] = character
                 silentRP.FilterDescendantsInstances = _silentFilter
@@ -501,14 +372,6 @@ return function(Ctx)
             local bs, gravAbs = weaponStats(weaponData)
             local aimed = false
 
-            if MagicAim.on then
-                local mOrigin, mDir = resolveMagicAim(origin, bs)
-                if mOrigin and mDir then
-                    origin, direction = mOrigin, mDir
-                    aimed = true
-                end
-            end
-
             if globals.SilentAim.Enabled or globals.Wallbang.Enabled then
                 local perfect = State.perfectSilentAim
                 local usePred = perfect or globals.PredictionEnabled
@@ -532,9 +395,18 @@ return function(Ctx)
 
                     local finalPos = solveIntercept(origin, part.Position, vel, accel, bs, gravAbs, useDrop, delay)
 
-                    if State.magicEnabled and (camPos - finalPos).Magnitude <= State.magicRange then
-                        local newOrigin, found = findClearOrigin(origin, finalPos, mfloor(State.magicScanRadius), model)
-                        if found then origin = newOrigin end
+                    -- Magic bullet: AR2 damage is server-authoritative and
+                    -- the server re-raycasts from the Origin we send, so a
+                    -- blocked shot only kills through cover if the origin
+                    -- itself gains line of sight. When that happens, re-solve
+                    -- the intercept from the shifted origin so the lead and
+                    -- drop compensation match the new flight path.
+                    if globals.Wallbang.Enabled and World.findWallbangOrigin then
+                        local shifted = World.findWallbangOrigin(origin, finalPos, model, State.wallbangShift)
+                        if shifted then
+                            origin   = shifted
+                            finalPos = solveIntercept(origin, part.Position, vel, accel, bs, gravAbs, useDrop, delay)
+                        end
                     end
 
                     finalPos = resolveSurfacePoint(origin, finalPos, part, model)
