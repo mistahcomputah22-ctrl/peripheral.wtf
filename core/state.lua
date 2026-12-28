@@ -110,10 +110,6 @@ return function(Ctx)
         triggerbotPulseToken = nil,
         perfectSilentAim     = true,
 
-        originalPenaltyFunc  = nil,
-        originalPenaltyUpval = nil,
-        originalPenaltyIdx   = nil,
-
         instantReloadEnabled = false,
         originalOnReload     = nil,
         reloadHooked         = false,

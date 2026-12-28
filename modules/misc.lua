@@ -126,94 +126,106 @@ return function(Ctx)
         end
     end
 
-    local savedPenaltyFields = nil
+    -- AR2 "No Sprint Penalty" = no Hydration/Energy drain.
+    --
+    -- Proven live in AR2 (place v44, 2026-12-28): the game drains stats
+    -- client-side -- a loop calls Stat:Set(current - rate) on the local
+    -- character's Energy/Hydration Stat objects ~10-25x/second. The server
+    -- never corrects these values (a 49 s remote capture showed zero
+    -- messages while stats drained, and pinning them client-side drew no
+    -- sync corrections), so suppressing negative deltas inside Stat:Set
+    -- pins the stats completely. Item heals and regen (positive deltas)
+    -- pass through untouched. Stat objects hang off the game-side
+    -- Character object (filtergc: UserId + Health keys) which is replaced
+    -- on respawn, so a 1 s heartbeat re-resolves them.
+    local statDrainHook = nil
+    -- Luau functions can't carry fields; track installed wrappers here
+    -- (weak keys) so a stale wrapper is never stacked onto.
+    local statDrainMarks = setmetatable({}, { __mode = "k" })
+
+    local function resolveLocalStatPair(StatsClass)
+        if type(filtergc) ~= "function" then return nil, nil end
+        local okGc, objects = pcall(filtergc, "table", { Keys = { "UserId", "Health" } })
+        if not okGc or type(objects) ~= "table" then return nil, nil end
+        local uid = LocalPlayer.UserId
+        for _, obj in next, objects do
+            if type(obj) == "table" and rawget(obj, "UserId") == uid then
+                local health    = rawget(obj, "Health")
+                local energy    = rawget(obj, "Energy")
+                local hydration = rawget(obj, "Hydration")
+                if type(health) == "table" and getmetatable(health) == StatsClass
+                    and type(energy) == "table" and getmetatable(energy) == StatsClass
+                    and type(hydration) == "table" and getmetatable(hydration) == StatsClass then
+                    return energy, hydration
+                end
+            end
+        end
+        return nil, nil
+    end
+
+    local function getStatsClass()
+        local okF, Framework = pcall(function()
+            return require(game:GetService("ReplicatedFirst").Framework)
+        end)
+        if not okF or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
+            return nil
+        end
+        local okS, StatsClass = pcall(function()
+            return Framework.require("Classes", "Stats")
+        end)
+        if not okS or type(StatsClass) ~= "table" or type(StatsClass.Set) ~= "function" then
+            return nil
+        end
+        return StatsClass
+    end
+
     local function applyNoSprintPenalty(enabled)
         if not enabled then
-            if State.originalPenaltyFunc and State.originalPenaltyIdx then
-                Reflection.setUpvalue(
-                    State.originalPenaltyFunc,
-                    State.originalPenaltyIdx,
-                    State.originalPenaltyUpval
-                )
-            end
-            State.originalPenaltyFunc  = nil
-            State.originalPenaltyIdx   = nil
-            State.originalPenaltyUpval = nil
-            if savedPenaltyFields then
-                local saved = savedPenaltyFields
-                savedPenaltyFields = nil
-                pcall(function()
-                    if saved.char then
-                        for key, value in pairs(saved.values) do
-                            rawset(saved.char, key, value)
-                        end
-                    end
-                end)
-            end
-            return
-        end
-
-        local found = false
-        if type(filtergc) == "function" then
-            local okGc, objects = pcall(filtergc, "function", { IgnoreExecutor = true })
-            if okGc and type(objects) == "table" then
-                for _, v in next, objects do
-                    if found then break end
-                    if type(islclosure) == "function" and not islclosure(v) then continue end
-
-                    local fnName = (Reflection.functionName(v) or ""):lower()
-                    for i = 1, 20 do
-                        local upval, upName = Reflection.readUpvalue(v, i)
-                        if upval == nil and upName == nil then break end
-                        if type(upval) == "number" and upval > 0.1 and upval < 1.0 then
-                            local nm = fnName
-                            if type(upName) == "string" and upName ~= "" then
-                                nm = nm .. " " .. upName:lower()
-                            end
-                            if type(debug) == "table"
-                                and type(debug.getupvaluename) == "function" then
-                                local ok3, name = pcall(debug.getupvaluename, v, i)
-                                if ok3 and type(name) == "string" and name ~= "" then
-                                    nm = nm .. " " .. name:lower()
-                                end
-                            end
-                            if nm:find("penalty") or nm:find("sprint")
-                                or nm:find("stamina") or nm:find("speed") then
-                                State.originalPenaltyFunc  = v
-                                State.originalPenaltyIdx   = i
-                                State.originalPenaltyUpval = upval
-                                Reflection.setUpvalue(v, i, 0)
-                                found = true
-                                break
-                            end
-                        end
-                    end
+            local hook = statDrainHook
+            if not hook then return true end
+            statDrainHook = nil
+            pcall(task.cancel, hook.thread)
+            pcall(function()
+                if hook.StatsClass.Set == hook.wrapper then
+                    hook.StatsClass.Set = hook.origSet
                 end
-            end
-        end
-
-        if not found then
-            local ok, pc = pcall(function()
-                return require(game:GetService("ReplicatedStorage").Client.Classes.Players).get()
             end)
-            if ok and pc and pc.Character then
-                local char = pc.Character
-                local saved = {}
-                pcall(function()
-                    if type(rawget(char, "SprintPenalty")) == "number" then
-                        saved.SprintPenalty = rawget(char, "SprintPenalty")
-                        rawset(char, "SprintPenalty", 0)
-                    end
-                    if type(rawget(char, "AimPenalty")) == "number" then
-                        saved.AimPenalty = rawget(char, "AimPenalty")
-                        rawset(char, "AimPenalty", 0)
-                    end
-                end)
-                if next(saved) then
-                    savedPenaltyFields = { char = char, values = saved }
-                end
-            end
+            return true
         end
+
+        if statDrainHook then return true end
+
+        local StatsClass = getStatsClass()
+        if not StatsClass then return false end
+        local current = StatsClass.Set
+        if type(current) == "function" and statDrainMarks[current] then
+            -- A wrapper from a previous load is still installed; leave it
+            -- in place rather than stacking a second one.
+            return true
+        end
+
+        local hook = { StatsClass = StatsClass, origSet = current }
+        local wrapper = function(self, value, a3)
+            if (self == hook.energy or self == hook.hydration) and value < self.Value then
+                return
+            end
+            return current(self, value, a3)
+        end
+        statDrainMarks[wrapper] = true
+        hook.wrapper = wrapper
+        hook.energy, hook.hydration = resolveLocalStatPair(StatsClass)
+        StatsClass.Set = wrapper
+        statDrainHook = hook
+
+        hook.thread = task.spawn(function()
+            while statDrainHook == hook do
+                local energy, hydration = resolveLocalStatPair(StatsClass)
+                if energy then hook.energy = energy end
+                if hydration then hook.hydration = hydration end
+                task.wait(1)
+            end
+        end)
+        return true
     end
 
     local originalFOV = nil
