@@ -97,9 +97,9 @@ return function(Ctx)
             -- If the server revoked ownership the client's velocity stops
             -- replicating and the character snaps back. Reclaim it while
             -- flying; harmless if the executor cannot change ownership.
-            local now = tick()
+            local now = os.clock()
             if now >= nextOwnerCheck then
-                nextOwnerCheck = now + 0.5
+                nextOwnerCheck = now + 1.0
                 if hrp.Anchored then
                     pcall(function() hrp.Anchored = false end)
                 end
@@ -189,14 +189,23 @@ return function(Ctx)
         end
 
         -- Smoothly approach the target velocity instead of snapping to it.
-        -- Reaches ~63% of the gap in 1/10s; no instantaneous velocity jumps.
+        -- Reaches ~63% of the gap in ~0.03s; fast enough to feel instant,
+        -- slow enough to avoid instantaneous velocity jumps that trigger
+        -- server position rollback (rubberband).
         local now = os.clock()
         local dt = lastUpdateTime > 0 and (now - lastUpdateTime) or 0.016
         lastUpdateTime = now
-        local alpha = math.min(1, dt * 10)
+        local alpha = math.min(1, dt * 30)
 
         local velocity = hrp.AssemblyLinearVelocity
         local nextVel = velocity + (target - velocity) * alpha
+
+        -- Cap magnitude at Fly.Speed so the server never sees a velocity
+        -- it would consider impossible and roll back.
+        local maxSpeed = globals.Fly.Speed or 100
+        if nextVel.Magnitude > maxSpeed then
+            nextVel = nextVel.Unit * maxSpeed
+        end
 
         lastRealVelocity    = nextVel
         Fly.realVelocity    = nextVel

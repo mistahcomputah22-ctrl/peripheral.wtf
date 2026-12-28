@@ -56,6 +56,17 @@ return function(Ctx)
         "Fuel Syphon",
     }
 
+    -- Perk categories for the 5 category pickers in the UI.
+    local PERK_CATEGORIES = {
+        Movement = { "Athletic Gear", "Climbing Gear", "Padded Soles" },
+        Survival = { "Electrolytes", "Energy Supplement", "Trauma Kit", "Mess Kit",
+                     "Seasoning Kit", "Multivitamin Booster", "Transfusion Bag",
+                     "Blood Vial", "Water Purification" },
+        Combat   = { "Gun Cleaning Kit", "Sharpening Stone", "Blunt Griptape" },
+        Event    = { "EventNinja" },
+        Utility  = { "Scent Cover", "Mechanics Toolset", "Fuel Syphon" },
+    }
+
     -- Tuning overrides applied through the hooked PerkTuning getter.
     local TUNING_OVERRIDES = {
         ["Climbing Gear"]        = { LadderSpeedBoost = 2.4 },  -- 2x the base 1.2
@@ -373,6 +384,17 @@ return function(Ctx)
                 obj.PerksChanged:Fire()
             end
         end)
+        return true
+    end
+
+    -- Force or unforce every perk in a category (Movement, Survival, Combat,
+    -- Event, Utility). Independent of the master "Force All Perks" toggle.
+    function Perks.forceCategory(category, enabled)
+        local names = PERK_CATEGORIES[category]
+        if not names then return false end
+        for _, name in ipairs(names) do
+            Perks.forcePerk(name, enabled)
+        end
         return true
     end
 end
