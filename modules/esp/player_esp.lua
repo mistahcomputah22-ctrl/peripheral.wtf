@@ -394,7 +394,11 @@ return function(Ctx)
             return
         end
 
-        local okGc, objects = pcall(filtergc, "table", { Keys = { "UserId", "Health", "IsDead" } })
+        -- AR2 character objects carry UserId + Health (Stat table with Value/
+        -- Max) but NOT IsDead in current places — requiring all three keys in
+        -- the filtergc scan makes it match nothing and silently kills the
+        -- whole game-side health channel. IsDead stays as an optional gate.
+        local okGc, objects = pcall(filtergc, "table", { Keys = { "UserId", "Health" } })
         if not okGc or type(objects) ~= "table" then
             table.clear(State.HealthCache)
             return
