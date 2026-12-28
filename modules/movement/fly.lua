@@ -1,21 +1,23 @@
 --!optimize 2
 --!nocheck
 
--- AR2 fly: Approach B — velocity-matching bypass.
+-- AR2 fly: movement bypass, fallback chain A -> B -> C -> D.
 --
--- Approach A (MoveSpeedSpring hijack in v20) still rubberbands, so this version
--- works WITH the server instead of against it:
---   * Humanoid:Move(direction, true) every frame (movement input the server expects)
---   * WalkSpeed = fly speed every frame (overriding the spring brake to ~16–24)
---   * after the Humanoid moves the character, set
---     AssemblyLinearVelocity = (position_delta / dt) so the server's
---     position-vs-velocity validation sees consistent numbers and does not
---     roll us back (= no rubberband)
---   * Vertical: AssemblyLinearVelocity.Y = input * speed each frame
+-- Approach A (primary): instead of fighting MoveSpeedSpring by overriding
+-- Humanoid.WalkSpeed every frame (the game resets WalkSpeed =
+-- MoveSpeedSpring:GetPosition() each frame = the v18 rubberband fight), set
+-- MoveSpeedSpring:SetGoal(flySpeed) so the game's own Characters code sets
+-- WalkSpeed = flySpeed legitimately every frame. Humanoid:Move() then drives
+-- horizontal movement at an authorized speed -- no fight, no rollback trigger.
 --
--- Fallback chain (if B also gets rolled back):
---   C: PlatformStand = true + CFrame writes + full velocity sync
---   D: spoof the 'Movestate Sync Request' remote (needs remote IDs)
+-- If A is defeated by server position validation, fall back to:
+--   B: after Humanoid:Move() moves the character, sync AssemblyLinearVelocity
+--      to exactly match the Humanoid-produced position delta so server
+--      validation (position ~= velocity * dt) passes.
+--   C: PlatformStand = true + CFrame writes + full velocity sync (full client
+--      authority; riskiest).
+--   D: spoof the 'Movestate Sync Request' remote (needs remote IDs; not
+--      implemented here).
 
 return function(Ctx)
     local Services         = Ctx.Services
@@ -29,11 +31,15 @@ return function(Ctx)
     Ctx.Fly = Fly
 
     local ZERO = V3(0, 0, 0)
+    local DEFAULT_WALK_SPEED = 16
+
+    -- Approach A state: resolved per character, reset on respawn/character change.
+    local moveSpeedSpring = nil
+    local savedMoveSpeedGoal = nil
 
     local activeChar, activeHum, activeHrp, savedWalkSpeed, savedPlatformStand
     local heartbeatConn, anchorConn, renderConn
     local nextOwnerCheck = 0
-    local prevPos = nil -- reset every character / fly session
 
     local function getCharacter()
         local char = LocalPlayer.Character
@@ -49,6 +55,49 @@ return function(Ctx)
         if not hum or not hrp or hum.Health <= 0 then return nil end
 
         return char, hum, hrp
+    end
+
+    -- Resolve the local character's MoveSpeedSpring (SteppedSprings v1 wrapper:
+    -- :SetGoal(goal), :SetPosition(p), :GetPosition()). Characters sets
+    -- Humanoid.WalkSpeed = MoveSpeedSpring:GetPosition() every frame.
+    local function resolveMoveSpeedSpring()
+        if moveSpeedSpring then return moveSpeedSpring end
+        local ok, Framework = pcall(function()
+            return require(game:GetService("ReplicatedFirst").Framework)
+        end)
+        if not ok or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
+            return nil
+        end
+        local ok2, Characters = pcall(function()
+            return Framework.require("Classes", "Characters")
+        end)
+        if not ok2 or type(Characters) ~= "table" or type(Characters.find) ~= "function" then
+            return nil
+        end
+        local char = LocalPlayer.Character
+        if not char or not char.Parent then return nil end
+        local ok3, obj = pcall(function() return Characters.find(char) end)
+        if not ok3 or type(obj) ~= "table" then return nil end
+        local spring = obj.MoveSpeedSpring
+        if type(spring) ~= "table" then return nil end
+        moveSpeedSpring = spring
+        return spring
+    end
+
+    -- Hijack the spring so the game sets WalkSpeed = speed legitimately.
+    local function applyMoveSpeedGoal(speed)
+        local spring = resolveMoveSpeedSpring()
+        if not spring then return false end
+        local ok = false
+        if type(spring.SetPosition) == "function" then
+            pcall(function() spring:SetPosition(speed) end) -- snap current position
+            ok = true
+        end
+        if type(spring.SetGoal) == "function" then
+            pcall(function() spring:SetGoal(speed) end) -- hold target
+            ok = true
+        end
+        return ok
     end
 
     local function disconnectWatchers()
@@ -67,8 +116,15 @@ return function(Ctx)
             end)
         end
 
+        -- Return MoveSpeedSpring to its original goal.
+        local spring = resolveMoveSpeedSpring()
+        if spring and savedMoveSpeedGoal ~= nil and type(spring.SetGoal) == "function" then
+            pcall(function() spring:SetGoal(savedMoveSpeedGoal) end)
+        end
+
         activeChar, activeHum, activeHrp, savedWalkSpeed, savedPlatformStand = nil, nil, nil, nil, nil
-        prevPos = nil
+        moveSpeedSpring = nil
+        savedMoveSpeedGoal = nil
         Fly.realVelocity = nil
     end
 
@@ -101,13 +157,24 @@ return function(Ctx)
             pcall(function() hrp.Anchored = false end)
         end)
 
-        -- Fly movement: Humanoid input + velocity sync to kill rubberband.
+        -- Fly movement: Approach A horizontal + Y-velocity vertical.
         renderConn = RunService.RenderStepped:Connect(function(dt)
             if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Parent then return end
 
             local speed = globals.Fly.Speed or 100
 
-            -- Keep Humanoid in control, but push WalkSpeed to fly speed so it moves at speed.
+            -- Approach A: hijack MoveSpeedSpring so the game sets WalkSpeed = speed.
+            applyMoveSpeedGoal(speed)
+            if savedMoveSpeedGoal == nil then
+                local spring = resolveMoveSpeedSpring()
+                if spring and type(spring.GetGoal) == "function" then
+                    savedMoveSpeedGoal = pcall(function() return spring:GetGoal() end) and spring:GetGoal()
+                    if type(savedMoveSpeedGoal) ~= "number" then savedMoveSpeedGoal = DEFAULT_WALK_SPEED end
+                else
+                    savedMoveSpeedGoal = DEFAULT_WALK_SPEED
+                end
+            end
+
             if activeHum.WalkSpeed ~= speed then
                 activeHum.WalkSpeed = speed
             end
@@ -139,28 +206,20 @@ return function(Ctx)
                 if UserInputService:IsKeyDown(Enum.KeyCode.Space) then vy = 1 end
                 if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then vy = -1 end
 
-                -- Horizontal: Humanoid:Move() at fly speed.
+                -- Horizontal: Humanoid:Move() at the hijacked WalkSpeed (Approach A).
+                -- Approach B fallback (uncomment if A is rolled back by server):
+                --   activeHum:Move(V3(vx, 0, vz), true)
+                --   hrp.AssemblyLinearVelocity = V3(vx * speed, hrp.AssemblyLinearVelocity.Y, vz * speed)
                 if hMag > 0 then
                     activeHum:Move(V3(vx, 0, vz), true)
                 end
 
-                -- Approach B: match velocity to the actual position delta so the
-                -- server validation (position ~= velocity * dt) passes.
-                local curPos = hrp.Position
-                if prevPos then
-                    local dtS = math.max(dt, 0.001)
-                    local vxNew = (curPos.X - prevPos.X) / dtS
-                    local vzNew = (curPos.Z - prevPos.Z) / dtS
-                    local vyNew = vy * speed
-                    pcall(function()
-                        hrp.AssemblyLinearVelocity = V3(vxNew, vyNew, vzNew)
-                    end)
+                -- Vertical: direct Y velocity (small changes, less likely to
+                -- trigger server position rollback than full velocity writes).
+                if vy ~= 0 then
+                    local curVel = hrp.AssemblyLinearVelocity
+                    hrp.AssemblyLinearVelocity = V3(curVel.X, vy * speed, curVel.Z)
                 end
-                prevPos = curPos
-            else
-                -- No input this frame: still track position so velocity sync
-                -- stays consistent next frame.
-                prevPos = hrp.Position
             end
         end)
     end
@@ -190,7 +249,8 @@ return function(Ctx)
             activeChar, activeHum, activeHrp = char, hum, hrp
             savedWalkSpeed = hum.WalkSpeed
             savedPlatformStand = hum.PlatformStand
-            prevPos = nil
+            moveSpeedSpring = nil       -- force re-resolve for new character
+            savedMoveSpeedGoal = nil
             startWatchers(hrp)
         end
     end
