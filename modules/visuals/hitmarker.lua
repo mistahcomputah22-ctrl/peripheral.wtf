@@ -78,27 +78,59 @@ return function(Ctx)
         end)
     end
 
-    local function hookHitmarkerForPlayer(player)
-        if player == LocalPlayer then return end
-        local function watchChar(char)
-            if not hitmarkerActive then return end
-            local hum = char:WaitForChild("Humanoid", 5)
-            if not hum or not hitmarkerActive then return end
-            local lastHP = hum.Health
-            trackConn(hum:GetPropertyChangedSignal("Health"):Connect(function()
-                local newHP = hum.Health
-                if newHP < lastHP then
-                    fireHitmarker(newHP <= 0)
-                end
-                lastHP = newHP
-            end))
+    -- AR2 hit confirmation: Libraries.Bullets fires LocalHit on every local
+    -- shot hit with (hitPart, weaponConfig, damageArg, position). Connect to
+    -- it instead of watching Humanoid.Health (which is a decoy pinned at 100
+    -- in AR2 — real health never syncs client-side).
+    local localHitConn = nil
+
+    local function getBulletsModule()
+        local ok, Framework = pcall(function()
+            return require(game:GetService("ReplicatedFirst").Framework)
+        end)
+        if not ok or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
+            return nil
         end
-        if player.Character then task.spawn(watchChar, player.Character) end
-        trackConn(player.CharacterAdded:Connect(function(char) task.spawn(watchChar, char) end))
+        local ok2, Bullets = pcall(function()
+            return Framework.require("Libraries", "Bullets")
+        end)
+        if not ok2 or type(Bullets) ~= "table" then return nil end
+        return Bullets
+    end
+
+    local function connectLocalHit()
+        if localHitConn then return end
+        local Bullets = getBulletsModule()
+        if not Bullets or not Bullets.LocalHit then return end
+
+        localHitConn = Bullets.LocalHit:Connect(function(hitPart, weaponConfig, damageArg, position)
+            if not hitmarkerActive or not globals.Hitmarker.Enabled then return end
+            if not hitPart or not hitPart.Parent then return end
+
+            -- Check if the hit part belongs to a character model
+            local charModel = hitPart:FindFirstAncestorOfClass("Model")
+            if not charModel then return end
+
+            -- Skip if it's the local player's own character
+            local lpChar = LocalPlayer.Character
+            if charModel == lpChar then return end
+
+            -- Verify it's actually a player character (has Humanoid)
+            local hum = charModel:FindFirstChildOfClass("Humanoid")
+            if not hum then return end
+
+            -- Fire hitmarker (kill detection not available — victim health
+            -- never syncs client-side, so always use normal color)
+            fireHitmarker(false)
+        end))
     end
 
     local function cleanupHitmarker()
         hitmarkerActive = false
+        if localHitConn then
+            pcall(function() localHitConn:Disconnect() end)
+            localHitConn = nil
+        end
         for _, conn in ipairs(hitmarkerConns) do
             pcall(function() conn:Disconnect() end)
         end
@@ -117,8 +149,13 @@ return function(Ctx)
         end
     end
 
-    for _, p in ipairs(Players:GetPlayers()) do hookHitmarkerForPlayer(p) end
-    trackConn(Players.PlayerAdded:Connect(hookHitmarkerForPlayer))
+    -- Try to connect immediately; retry after a delay if the module isn't
+    -- loaded yet (Framework may not have initialized all libraries at startup).
+    connectLocalHit()
+    if not localHitConn then
+        task.delay(2, connectLocalHit)
+        task.delay(5, connectLocalHit)
+    end
 
     Visuals.playHitSound     = playHitSound
     Visuals.fireHitmarker    = fireHitmarker

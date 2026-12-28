@@ -15,11 +15,11 @@ return function(Ctx)
     local UP   = V3(0, 1, 0)
     local ZERO = V3(0, 0, 0)
 
-    -- AR2's validator treats a normal sprint as legitimate. Roblox replicates
-    -- the root's physics state from the Heartbeat-passing velocity, so we
-    -- clamp only there and restore the real flight velocity before physics
-    -- on the next frame (RenderStepped). Movement stays fast while the server
-    -- sees a sane velocity.
+    -- PlatformStand mode: Humanoid controller is disabled, so velocity writes
+    -- are the sole mover. Roblox replicates the root's physics state from the
+    -- Heartbeat-passing velocity, so we clamp only there and restore the real
+    -- flight velocity before physics on the next frame (RenderStepped).
+    -- Movement stays fast while the server sees a sane velocity.
     local NETWORK_VELOCITY_CAP = 14
 
     local activeChar
@@ -170,11 +170,11 @@ return function(Ctx)
             startWatchers(hrp)
         end
 
-        -- We deliberately avoid CFrame writes so Roblox's own network
-        -- ownership replication stays authoritative. WalkSpeed is left alone:
-        -- the humanoid controller accelerating in the input direction helps
-        -- the velocity drive instead of braking against it.
-        if hum.PlatformStand then hum.PlatformStand = false end
+        -- PlatformStand disables the Humanoid controller entirely, so the
+        -- velocity write below is the sole mover — no more fighting the
+        -- WalkSpeed spring (AR2 drives WalkSpeed from MoveSpeedSpring every
+        -- frame, which brakes the root toward ~16-24 and causes snapback).
+        if not hum.PlatformStand then hum.PlatformStand = true end
         if hrp.Anchored then hrp.Anchored = false end
 
         local cam = Services.Camera
