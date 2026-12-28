@@ -1,10 +1,14 @@
--- Behavioral tests for modules/perks.lua (AR2 perk forcing via ActivePerks).
+-- Behavioral tests for modules/perks.lua:
+--   * perk injection via ActivePerks
+--   * PerkTuning hookfunction overrides
+--   * fall-damage Health-stat block window
 
 local H = require("./harness")
 local S = require("./support")
 
--- Fake Classes.Characters: find(model) -> game-side object with ActivePerks.
-local function makeFixture(env, lp)
+-- opts: { stats = fake StatsClass|nil, tuning = fake getter|nil }
+local function makeFixture(env, lp, opts)
+    opts = opts or {}
     local chars = {}          -- model -> charObj
     local Characters = {
         find = function(model)
@@ -14,6 +18,8 @@ local function makeFixture(env, lp)
     local fakeFramework = {
         require = function(folder, name)
             if folder == "Classes" and name == "Characters" then return Characters end
+            if folder == "Classes" and name == "Stats" and opts.stats then return opts.stats end
+            if folder == "Configs" and name == "PerkTuning" and opts.tuning then return opts.tuning end
             return nil
         end,
     }
@@ -31,6 +37,11 @@ local function makeFixture(env, lp)
             local obj = {
                 ActivePerks = perks or {},
                 PerksChanged = { Fire = function() end },
+                -- Fall-guard surface (mirrors the game-side object):
+                MoveState = "Running",
+                FallingStarted = 0,
+                RootPart = { Position = { Y = 100 } },
+                Health = opts.stats and { Value = 100 } or nil,
             }
             chars[model] = obj
             if lp and name == "local" then lp.Character = model end
@@ -40,10 +51,10 @@ local function makeFixture(env, lp)
     return fx
 end
 
-local function makeCtx()
+local function makeCtx(opts)
     local env = H.newEnv()
     local lp = env.LocalPlayer
-    local fx = makeFixture(env, lp)
+    local fx = makeFixture(env, lp, opts)
     local Ctx = S.newCtx(env, { network = false })
     S.load(Ctx, "modules/perks.lua")
     return env, lp, fx, Ctx
@@ -147,6 +158,118 @@ local tests = {
         lp.Character = model
         local ok = Ctx.Perks.apply(true)
         H.eq(ok, false, "apply returns false without Characters class")
+    end,
+
+    --[[ apply(true) still works without hookfunction/StatsClass available ]]
+    function()
+        -- makeCtx with no stats/tuning mocks and no hookfunction globals:
+        local env, lp, fx, Ctx = makeCtx()
+        local _, obj = fx.addChar("local")
+        local ok = Ctx.Perks.apply(true)
+        H.truthy(ok, "apply true without hookfunction")
+        H.truthy(has(obj.ActivePerks, "Athletic Gear"), "injection still works")
+        H.eq(obj.Health, nil, "no Health stat in fixture")
+    end,
+
+    --[[ PerkTuning hook overrides field reads and whole-table reads ]]
+    function()
+        local baseTuning = {
+            ["Gun Cleaning Kit"] = { AccuracyModifier = 0.8 },
+            ["Athletic Gear"] = { JumpPowerBoost = 3.5 },
+        }
+        local tuning = function(key, key_2)
+            local v = baseTuning[key]
+            if key_2 then
+                return v and v[key_2]
+            end
+            return v
+        end
+        local env, lp, fx, Ctx = makeCtx({ tuning = tuning })
+        -- The harness provides hookfunction/isfunctionhooked/restorefunction
+        -- mocks (harness.lua:1059): hookfunction records the replacement and
+        -- returns a copy that runs the original; tests drive the installed
+        -- wrapper via env.hooks[fn].replacement.
+        fx.addChar("local")
+        Ctx.Perks.apply(true)
+        local hook = env.hooks[tuning]
+        H.truthy(hook, "PerkTuning getter was hooked")
+        local wrapper = hook.replacement
+        -- Field read: override wins
+        H.eq(wrapper("Gun Cleaning Kit", "AccuracyModifier"), 0, "AccuracyModifier overridden to 0")
+        -- Non-overridden field: original passes through
+        H.eq(wrapper("Athletic Gear", "JumpPowerBoost"), 3.5, "non-overridden field passes through")
+        -- Whole-table read: merged copy
+        local tbl = wrapper("Gun Cleaning Kit")
+        H.eq(tbl.AccuracyModifier, 0, "whole-table read merged")
+        H.eq(tbl.AccuracyModifier ~= 0.8, true, "original table untouched by merge")
+        -- Unknown perk: nil passes through
+        H.eq(wrapper("Nope"), nil, "unknown perk passes through")
+        -- Disable restores
+        Ctx.Perks.apply(false)
+        H.eq(env.hooks[tuning], nil, "hook removed after disable")
+        H.eq(tuning("Gun Cleaning Kit", "AccuracyModifier"), 0.8, "restored after disable")
+    end,
+
+    --[[ fall guard blocks Health decrease in window, then expires ]]
+    function()
+        local StatsClass = {}
+        local setLog = {}
+        StatsClass.Set = function(self, value)
+            setLog[#setLog + 1] = value
+            self.Value = value
+        end
+        local env, lp, fx, Ctx = makeCtx({ stats = StatsClass })
+        local _, obj = fx.addChar("local")
+        Ctx.Perks.apply(true)
+
+        -- Baseline: chip Health to 80 before any fall (window not open yet)
+        StatsClass.Set(obj.Health, 80)
+        H.eq(obj.Health.Value, 80, "baseline damage applies")
+
+        -- Begin a 100-stud fall
+        obj.MoveState = "Falling"
+        obj.FallingStarted = 200
+        env.advance(0.15) -- watcher observes Falling
+
+        -- Land at Y=100
+        obj.MoveState = "Running"
+        obj.RootPart.Position.Y = 100
+        env.advance(0.15) -- watcher observes landing, opens block window
+
+        -- Damage during the window: blocked
+        StatsClass.Set(obj.Health, 60)
+        H.eq(obj.Health.Value, 80, "fall damage blocked in window")
+
+        -- Healing during the window: passes (increase is never blocked)
+        StatsClass.Set(obj.Health, 90)
+        H.eq(obj.Health.Value, 90, "heal passes during window")
+
+        -- Window expires
+        env.advance(2)
+        StatsClass.Set(obj.Health, 70)
+        H.eq(obj.Health.Value, 70, "damage passes after window expires")
+    end,
+
+    --[[ short falls do not open the block window ]]
+    function()
+        local StatsClass = {}
+        StatsClass.Set = function(self, value)
+            self.Value = value
+        end
+        local env, lp, fx, Ctx = makeCtx({ stats = StatsClass })
+        local _, obj = fx.addChar("local")
+        Ctx.Perks.apply(true)
+
+        -- 5-stud hop: below FallDamageStart threshold
+        obj.MoveState = "Falling"
+        obj.FallingStarted = 105
+        env.advance(0.15)
+        obj.MoveState = "Running"
+        obj.RootPart.Position.Y = 100
+        env.advance(0.15)
+
+        StatsClass.Set(obj.Health, 95)
+        H.eq(obj.Health.Value, 95, "short fall does not block damage")
     end,
 }
 

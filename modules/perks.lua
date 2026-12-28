@@ -1,30 +1,23 @@
 --!optimize 2
 --!nocheck
 
--- AR2 perk forcing.
--- Proven mechanics (researched 2026-12-28 against the live game):
---  * The game-side Character object (Classes.Characters) carries ActivePerks,
---    a plain string array set at spawn (object.ActivePerks = a1.Perks).
---  * Class:HasPerk(name) just scans ActivePerks for the name. Every perk
---    effect fetches its tuning BY NAME from Client.Configs.PerkTuning — no
---    item instance is required:
---      Athletic Gear   {JumpPowerBoost = 3.5, FallDamagePower = 2}
---      Climbing Gear   {LadderSpeedBoost, vault boosts}
---      Padded Soles    {TotalVolumeMod = 0.5} (silent-footstep "Ninja" state)
---      Electrolytes    {DrainRateMod = 0.666} (hydration/energy drain)
---      Energy Supplement {DrainRateMod = 0.75}
---      Sharpening Stone / Blunt Griptape {DamageModifier = 1.2} (melee)
---      Gun Cleaning Kit {AccuracyModifier = 0.8} (bullet spread)
---      Trauma Kit, Mess Kit, Seasoning Kit (heal/medical bonuses)
---      Transfusion Bag, Blood Vial, Water Purification, Multivitamin Booster
---      Scent Cover, Mechanics Toolset, Fuel Syphon, EventNinja
---  * So injecting perk names into ActivePerks grants them. Event-time readers
---    (jump handler, spread calc, heal path, animator state) pick them up live.
---    A 1Hz resolver re-injects after respawn, same pattern as the stat hook.
--- Limitation: HasPerk(name, true) also returns the granting item, and a few
---    consumers gate on the item itself (Flashlight LightingMods, Binoculars
---    camera). Those need the real item in inventory; everything name-driven
---    works from the array alone.
+-- AR2 perk forcing + perk tuning.
+--
+-- Mechanics (proven against the live game, 2026-12-28):
+--  * Game-side Character objects carry ActivePerks (plain string array, set
+--    at spawn). Class:HasPerk(name) scans it; every effect fetches tuning BY
+--    NAME from Client.Configs.PerkTuning - a getter function closed over the
+--    config table. Injecting names into ActivePerks grants the perks.
+--  * PerkTuning is a single function object shared by every consumer (module
+--    cache), so hookfunction on it intercepts ALL tuning reads. Overrides
+--    below retune: ladders 2x, silent footsteps, 0.1x supplement drain,
+--    Blood Vial 20hp, Transfusion Bag 20hp/s, Multivitamin 3x duration,
+--    Gun Cleaning Kit 0 spread, melee damage 2x.
+--  * Fall damage is computed SERVER-side (FallDamagePower has no client
+--    consumer), so the client-side mitigation is the proven Stat:Set block:
+--    after landing from a fall longer than the game's own FallDamageStart
+--    (20 studs), Health-stat decreases are blocked for a short window.
+--    Chains safely with the No Sprint Penalty Stat hook in either order.
 
 return function(Ctx)
     local Services    = Ctx.Services
@@ -32,6 +25,11 @@ return function(Ctx)
 
     local Perks = Ctx.Perks or {}
     Ctx.Perks = Perks
+
+    local function nowS()
+        local f = tick or (os and os.clock)
+        return f and f() or 0
+    end
 
     local PERK_LIST = {
         -- Movement
@@ -58,15 +56,45 @@ return function(Ctx)
         "Fuel Syphon",
     }
 
-    local perkState = nil -- { charObj, injected = {}, thread }
+    -- Tuning overrides applied through the hooked PerkTuning getter.
+    local TUNING_OVERRIDES = {
+        ["Climbing Gear"]        = { LadderSpeedBoost = 2.4 },  -- 2x the base 1.2
+        ["Padded Soles"]         = { TotalVolumeMod = 0 },      -- no footstep volume
+        ["EventNinja"]           = { TotalVolumeMod = 0 },
+        ["Electrolytes"]         = { DrainRateMod = 0.1 },
+        ["Energy Supplement"]    = { DrainRateMod = 0.1 },
+        ["Blood Vial"]           = { HealAmount = 20 },
+        ["Transfusion Bag"]      = { HealAmount = 20 },         -- HealInterval 1 -> 20hp/s
+        ["Multivitamin Booster"] = { BoosterTimeMod = 3 },
+        ["Gun Cleaning Kit"]     = { AccuracyModifier = 0 },    -- 0 spread
+        ["Sharpening Stone"]     = { DamageModifier = 2 },      -- 2x melee
+        ["Blunt Griptape"]       = { DamageModifier = 2 },
+    }
 
-    local function getCharactersClass()
+    local FALL_DAMAGE_START_STUDS = 20 -- mirrors the game's FallDamageStart default
+    local FALL_BLOCK_WINDOW       = 1.5
+    local fallBlockUntil          = 0
+
+    local perkState       = nil -- { charObj, injected = {}, thread }
+    local tuningState     = nil -- { getter, original }
+    local healthGuardState = nil -- { StatsClass, origSet, wrapper, thread }
+
+    -- Luau functions cannot carry fields: weak-key registry for anti-stacking.
+    local healthGuardMarks = setmetatable({}, { __mode = "k" })
+
+    local function getFramework()
         local ok, Framework = pcall(function()
             return require(game:GetService("ReplicatedFirst").Framework)
         end)
         if not ok or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
             return nil
         end
+        return Framework
+    end
+
+    local function getCharactersClass()
+        local Framework = getFramework()
+        if not Framework then return nil end
         local ok2, Characters = pcall(function()
             return Framework.require("Classes", "Characters")
         end)
@@ -74,6 +102,18 @@ return function(Ctx)
             return nil
         end
         return Characters
+    end
+
+    local function getStatsClass()
+        local Framework = getFramework()
+        if not Framework then return nil end
+        local ok, StatsClass = pcall(function()
+            return Framework.require("Classes", "Stats")
+        end)
+        if not ok or type(StatsClass) ~= "table" or type(StatsClass.Set) ~= "function" then
+            return nil
+        end
+        return StatsClass
     end
 
     local function resolveCharObj(Characters)
@@ -131,6 +171,141 @@ return function(Ctx)
         end)
     end
 
+    ------------------------------------------------------------------
+    -- PerkTuning hookfunction: override tuning reads by perk name
+    ------------------------------------------------------------------
+
+    local function installTuningHook()
+        if tuningState then return true end
+        if type(hookfunction) ~= "function" or type(restorefunction) ~= "function" then
+            return false
+        end
+        local Framework = getFramework()
+        if not Framework then return false end
+        local ok, getter = pcall(function()
+            return Framework.require("Configs", "PerkTuning")
+        end)
+        if not ok or type(getter) ~= "function" then return false end
+
+        if type(isfunctionhooked) == "function" and isfunctionhooked(getter) then
+            -- Already hooked (e.g. leftover from an earlier run): don't stack.
+            tuningState = { getter = getter }
+            return true
+        end
+
+        -- Forward-declare so the wrapper closure captures the local by
+        -- reference (a closure in the hookfunction() argument would resolve
+        -- `original` to a nil global).
+        local original
+        original = hookfunction(getter, function(key, key_2)
+            local overrides = TUNING_OVERRIDES[key]
+            if overrides then
+                if key_2 == nil then
+                    local base = original(key, key_2)
+                    if type(base) == "table" then
+                        local out = {}
+                        for k, v in pairs(base) do out[k] = v end
+                        for k, v in pairs(overrides) do out[k] = v end
+                        return out
+                    end
+                    return base
+                else
+                    local ov = overrides[key_2]
+                    if ov ~= nil then return ov end
+                end
+            end
+            return original(key, key_2)
+        end)
+        if type(original) ~= "function" then return false end
+
+        tuningState = { getter = getter, original = original }
+        return true
+    end
+
+    local function restoreTuningHook()
+        if not tuningState then return end
+        local st = tuningState
+        tuningState = nil
+        if st.original and type(restorefunction) == "function" then
+            pcall(function()
+                if type(isfunctionhooked) ~= "function" or isfunctionhooked(st.getter) then
+                    restorefunction(st.getter)
+                end
+            end)
+        end
+    end
+
+    ------------------------------------------------------------------
+    -- Fall-damage guard: block Health-stat decreases after long falls
+    ------------------------------------------------------------------
+
+    local function installHealthGuard(state)
+        if healthGuardState then return end
+        local StatsClass = getStatsClass()
+        if not StatsClass then return end
+        local current = StatsClass.Set
+        if healthGuardMarks[current] then return end -- already ours
+
+        local hook = { StatsClass = StatsClass, origSet = current }
+        healthGuardState = hook
+
+        local wrapper = function(self, value, a3)
+            if healthGuardState == hook then
+                local obj = state and state.charObj
+                if obj and self == obj.Health and type(value) == "number"
+                    and type(self.Value) == "number"
+                    and value < self.Value
+                    and nowS() < fallBlockUntil then
+                    return
+                end
+            end
+            return current(self, value, a3)
+        end
+        healthGuardMarks[wrapper] = true
+        hook.wrapper = wrapper
+        StatsClass.Set = wrapper
+
+        -- Fall watcher: mirror the game's own landing math (FallingStarted is
+        -- recorded when the fall begins; on landing, distance > threshold
+        -- opens a short window in which Health decreases are blocked).
+        hook.thread = task.spawn(function()
+            local lastMoveState = nil
+            while healthGuardState == hook do
+                local obj = state and state.charObj
+                if obj and obj.MoveState then
+                    if lastMoveState == "Falling" and obj.MoveState ~= "Falling" then
+                        local rp = obj.RootPart
+                        if rp and obj.FallingStarted then
+                            local fell = obj.FallingStarted - rp.Position.Y
+                            if fell > FALL_DAMAGE_START_STUDS then
+                                fallBlockUntil = nowS() + FALL_BLOCK_WINDOW
+                            end
+                        end
+                    end
+                    lastMoveState = obj.MoveState
+                else
+                    lastMoveState = nil
+                end
+                task.wait(0.1)
+            end
+        end)
+    end
+
+    local function restoreHealthGuard()
+        if not healthGuardState then return end
+        local hook = healthGuardState
+        healthGuardState = nil
+        fallBlockUntil = 0
+        pcall(task.cancel, hook.thread)
+        if hook.StatsClass.Set == hook.wrapper then
+            hook.StatsClass.Set = hook.origSet
+        end
+    end
+
+    ------------------------------------------------------------------
+    -- Public API
+    ------------------------------------------------------------------
+
     function Perks.apply(enabled)
         if not enabled then
             if perkState then
@@ -140,23 +315,31 @@ return function(Ctx)
                 removeInjected(state.charObj, state.injected)
                 state.charObj = nil
             end
+            restoreTuningHook()
+            restoreHealthGuard()
             return true
         end
 
         local Characters = getCharactersClass()
         if not Characters then return false end
 
-        if perkState then return true end -- already running, no stacking
+        if not perkState then
+            local state = { injected = {} }
+            perkState = state
+            inject(Characters, state)
+            state.thread = task.spawn(function()
+                while perkState == state do
+                    inject(Characters, state)
+                    task.wait(1)
+                end
+            end)
+        end
 
-        local state = { injected = {} }
-        perkState = state
-        inject(Characters, state)
-        state.thread = task.spawn(function()
-            while perkState == state do
-                inject(Characters, state)
-                task.wait(1)
-            end
-        end)
+        -- Tuning overrides + fall guard are best-effort add-ons; perk
+        -- injection alone is already useful, so a failure here never
+        -- flips the toggle off.
+        pcall(installTuningHook)
+        if perkState then pcall(installHealthGuard, perkState) end
         return true
     end
 
