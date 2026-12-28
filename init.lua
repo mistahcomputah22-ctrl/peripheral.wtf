@@ -396,9 +396,13 @@ local function Cleanup()
     table.clear(State.vehicleESPConns)
 
     getgenv().CheatLoaded = nil
+    getgenv().PERIPHERAL_CTX = nil
 end
 
 getgenv().CheatLoaded = true
+-- Console/debug handle: live-probe modules from the executor
+-- (e.g. getgenv().PERIPHERAL_CTX.Combat.getNoRecoilStatus()).
+getgenv().PERIPHERAL_CTX = Ctx
 Ctx.UI.SetupUI()
 MainLoop()
 
