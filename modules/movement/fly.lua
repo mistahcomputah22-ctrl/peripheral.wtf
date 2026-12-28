@@ -16,11 +16,12 @@ return function(Ctx)
     local ZERO = V3(0, 0, 0)
 
     -- PlatformStand mode: Humanoid controller is disabled, so velocity writes
-    -- are the sole mover. Roblox replicates the root's physics state from the
-    -- Heartbeat-passing velocity, so we clamp only there and restore the real
-    -- flight velocity before physics on the next frame (RenderStepped).
-    -- Movement stays fast while the server sees a sane velocity.
-    local NETWORK_VELOCITY_CAP = 14
+    -- are the sole mover. The velocity we write IS the velocity that
+    -- replicates — no clamp/restore oscillation. Mismatch between reported
+    -- velocity and actual position gain is what triggers the server's
+    -- position rollback (rubberband), so one consistent velocity per frame.
+    -- Speed still ramps smoothly instead of spiking, which avoids
+    -- instantaneous velocity jumps.
 
     local activeChar
     local activeHum
@@ -30,6 +31,7 @@ return function(Ctx)
     local anchorConn
     local lastRealVelocity = ZERO
     local nextOwnerCheck = 0
+    local lastUpdateTime = 0
 
     local function getCharacter()
         local char = LocalPlayer.Character
@@ -77,6 +79,7 @@ return function(Ctx)
         savedPlatformStand = nil
         lastRealVelocity   = ZERO
         nextOwnerCheck     = 0
+        lastUpdateTime     = 0
         Fly.realVelocity   = nil
     end
 
@@ -88,19 +91,8 @@ return function(Ctx)
     end
 
     local function startWatchers(hrp)
-        -- Physics replication is sampled after the physics step. Clamp there
-        -- so the server never sees fly-speed velocity, then RenderStepped
-        -- restores the real speed before the next physics step.
         heartbeatConn = RunService.Heartbeat:Connect(function()
             if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Parent then return end
-
-            local velocity = hrp.AssemblyLinearVelocity
-            lastRealVelocity = velocity
-
-            local magnitude = velocity.Magnitude
-            if magnitude > NETWORK_VELOCITY_CAP then
-                hrp.AssemblyLinearVelocity = velocity * (NETWORK_VELOCITY_CAP / magnitude)
-            end
 
             -- If the server revoked ownership the client's velocity stops
             -- replicating and the character snaps back. Reclaim it while
@@ -191,12 +183,23 @@ return function(Ctx)
             if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then move -= UP end
         end
 
+        local target = ZERO
         if move.Magnitude > 0 then
-            move = move.Unit * globals.Fly.Speed
+            target = move.Unit * globals.Fly.Speed
         end
 
-        lastRealVelocity    = move
-        Fly.realVelocity    = move
-        hrp.AssemblyLinearVelocity = move
+        -- Smoothly approach the target velocity instead of snapping to it.
+        -- Reaches ~63% of the gap in 1/10s; no instantaneous velocity jumps.
+        local now = os.clock()
+        local dt = lastUpdateTime > 0 and (now - lastUpdateTime) or 0.016
+        lastUpdateTime = now
+        local alpha = math.min(1, dt * 10)
+
+        local velocity = hrp.AssemblyLinearVelocity
+        local nextVel = velocity + (target - velocity) * alpha
+
+        lastRealVelocity    = nextVel
+        Fly.realVelocity    = nextVel
+        hrp.AssemblyLinearVelocity = nextVel
     end
 end
