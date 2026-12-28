@@ -82,6 +82,7 @@ local MODULES = {
     "modules/visuals/appearance.lua",
     "modules/visuals/hitmarker.lua",
     "modules/misc.lua",
+    "modules/perks.lua",
     "modules/movement/fly.lua",
     "modules/esp/visibility.lua",
     "modules/esp/world_esp.lua",
@@ -365,6 +366,7 @@ local function Cleanup()
     Ctx.Combat.applyNoSpread(false)
     Ctx.Misc.setNoFootsteps(false)
     Ctx.Misc.applyNoSprintPenalty(false)
+    if Ctx.Perks and Ctx.Perks.cleanup then pcall(Ctx.Perks.cleanup) end
     if Ctx.Misc.applyCustomFOV then pcall(Ctx.Misc.applyCustomFOV, false) end
     Ctx.World.setSkyboxEnabled(false)
     Ctx.World.setRemoveClouds(false)

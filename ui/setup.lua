@@ -640,6 +640,9 @@ return function(Ctx)
             if customFovToggle and customFovToggle.state then Misc.applyCustomFOV(true, v) end
         end)
         addToggle(PlayerBox, "NoSprintPenalty", "No Sprint Penalty", false, function(v) Misc.applyNoSprintPenalty(v) end)
+        addToggle(PlayerBox, "ForcePerks", "Force All Perks", false, function(v)
+            if Ctx.Perks then Ctx.Perks.apply(v) end
+        end)
     end
 
     local function buildSettingsTab(tab)
