@@ -22,6 +22,7 @@ local FILES = {
     "modules/visuals/appearance.lua",
     "modules/visuals/hitmarker.lua",
     "modules/misc.lua",
+    "modules/perks.lua",
     "modules/movement/fly.lua",
     "modules/esp/visibility.lua",
     "modules/esp/world_esp.lua",
