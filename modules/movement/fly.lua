@@ -1,6 +1,19 @@
 --!optimize 2
 --!nocheck
 
+-- AR2 fly: CFrame-based movement bypass.
+--
+-- Old approach wrote AssemblyLinearVelocity every frame. The server validates
+-- position against reported velocity; any mismatch triggers position rollback
+-- (rubberband). This version sets HumanoidRootPart.CFrame directly every
+-- RenderStepped frame, incrementally by speed * dt. It completely bypasses
+-- the physics solver and AssemblyLinearVelocity replication, so there is no
+-- velocity/position mismatch for the server to roll back.
+--
+-- PlatformStand keeps the Humanoid controller from fighting us.
+-- Heartbeat only maintains network ownership and clears Anchored (no velocity
+-- writes, which were the root cause of rubberband).
+
 return function(Ctx)
     local Services         = Ctx.Services
     local RunService       = Services.RunService
@@ -15,23 +28,9 @@ return function(Ctx)
     local UP   = V3(0, 1, 0)
     local ZERO = V3(0, 0, 0)
 
-    -- PlatformStand mode: Humanoid controller is disabled, so velocity writes
-    -- are the sole mover. The velocity we write IS the velocity that
-    -- replicates — no clamp/restore oscillation. Mismatch between reported
-    -- velocity and actual position gain is what triggers the server's
-    -- position rollback (rubberband), so one consistent velocity per frame.
-    -- Speed still ramps smoothly instead of spiking, which avoids
-    -- instantaneous velocity jumps.
-
-    local activeChar
-    local activeHum
-    local activeHrp
-    local savedPlatformStand
-    local heartbeatConn
-    local anchorConn
-    local lastRealVelocity = ZERO
+    local activeChar, activeHum, activeHrp, savedPlatformStand
+    local heartbeatConn, anchorConn, renderConn
     local nextOwnerCheck = 0
-    local lastUpdateTime = 0
 
     local function getCharacter()
         local char = LocalPlayer.Character
@@ -52,14 +51,9 @@ return function(Ctx)
     end
 
     local function disconnectWatchers()
-        if heartbeatConn then
-            heartbeatConn:Disconnect()
-            heartbeatConn = nil
-        end
-        if anchorConn then
-            anchorConn:Disconnect()
-            anchorConn = nil
-        end
+        if heartbeatConn then heartbeatConn:Disconnect() heartbeatConn = nil end
+        if anchorConn then anchorConn:Disconnect() anchorConn = nil end
+        if renderConn then renderConn:Disconnect() renderConn = nil end
     end
 
     local function restore()
@@ -67,42 +61,32 @@ return function(Ctx)
 
         if activeHum and activeHum.Parent then
             pcall(function()
-                if savedPlatformStand ~= nil then
-                    activeHum.PlatformStand = savedPlatformStand
-                end
+                if savedPlatformStand ~= nil then activeHum.PlatformStand = savedPlatformStand end
             end)
         end
 
-        activeChar         = nil
-        activeHum          = nil
-        activeHrp          = nil
-        savedPlatformStand = nil
-        lastRealVelocity   = ZERO
-        nextOwnerCheck     = 0
-        lastUpdateTime     = 0
-        Fly.realVelocity   = nil
+        activeChar, activeHum, activeHrp, savedPlatformStand = nil, nil, nil, nil
+        Fly.realVelocity = nil
     end
 
-    local function stopVelocity()
+    local function stopMovement()
         local _, hum, hrp = getCharacter()
         if hrp and not (hum and hum.SeatPart) then
             pcall(function() hrp.AssemblyLinearVelocity = ZERO end)
+            pcall(function() hrp.AssemblyAngularVelocity = ZERO end)
         end
     end
 
     local function startWatchers(hrp)
+        -- Heartbeat: network ownership + anchored clearance only.
+        -- NO velocity writes here -- those caused the rubberband.
         heartbeatConn = RunService.Heartbeat:Connect(function()
             if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Parent then return end
 
-            -- If the server revoked ownership the client's velocity stops
-            -- replicating and the character snaps back. Reclaim it while
-            -- flying; harmless if the executor cannot change ownership.
             local now = os.clock()
             if now >= nextOwnerCheck then
                 nextOwnerCheck = now + 1.0
-                if hrp.Anchored then
-                    pcall(function() hrp.Anchored = false end)
-                end
+                if hrp.Anchored then pcall(function() hrp.Anchored = false end) end
                 local okOwner, owner = pcall(function() return hrp:GetNetworkOwner() end)
                 if not okOwner or owner ~= LocalPlayer then
                     pcall(function() hrp:SetNetworkOwner(LocalPlayer) end)
@@ -110,105 +94,87 @@ return function(Ctx)
             end
         end)
 
-        -- The server uses HumanoidRootPart.Anchored as its setback tool.
-        -- Clearing it immediately (and re-asserting the last velocity) keeps
-        -- the flight position instead of snapping back to the last validated
-        -- location.
+        -- If the server anchors the part, un-anchor immediately so our CFrame
+        -- writes keep taking effect.
         anchorConn = hrp:GetPropertyChangedSignal("Anchored"):Connect(function()
-            if not globals.Fly.Enabled or activeHrp ~= hrp then return end
-            if not hrp.Anchored then return end
-
+            if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Anchored then return end
             pcall(function() hrp.Anchored = false end)
-            pcall(function() hrp.AssemblyLinearVelocity = lastRealVelocity end)
+        end)
+
+        -- CFrame movement bypass: runs every RenderStepped frame before render.
+        -- Incremental position changes (speed * dt) avoid teleport detection
+        -- and velocity mismatch that causes server rollback (rubberband).
+        renderConn = RunService.RenderStepped:Connect(function(dt)
+            if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Parent then return end
+
+            -- PlatformStand disables the Humanoid controller so it doesn't
+            -- fight our CFrame writes (AR2 drives WalkSpeed from
+            -- MoveSpeedSpring every frame, which brakes the root and causes
+            -- snapback).
+            if not activeHum.PlatformStand then activeHum.PlatformStand = true end
+            if hrp.Anchored then hrp.Anchored = false end
+
+            local cam = Services.Camera
+            local move = ZERO
+            if cam and not UserInputService:GetFocusedTextBox() then
+                local look = cam.CFrame.LookVector
+                local right = cam.CFrame.RightVector
+
+                -- Flatten look/right to the XZ plane for consistent horizontal speed.
+                local fwd = V3(look.X, 0, look.Z)
+                local rgt = V3(right.X, 0, right.Z)
+                if fwd.Magnitude > 0 then fwd = fwd.Unit end
+                if rgt.Magnitude > 0 then rgt = rgt.Unit end
+
+                local hx, hz = 0, 0
+                if UserInputService:IsKeyDown(Enum.KeyCode.W) then hx += fwd.X; hz += fwd.Z end
+                if UserInputService:IsKeyDown(Enum.KeyCode.S) then hx -= fwd.X; hz -= fwd.Z end
+                if UserInputService:IsKeyDown(Enum.KeyCode.D) then hx += rgt.X; hz += rgt.Z end
+                if UserInputService:IsKeyDown(Enum.KeyCode.A) then hx -= rgt.X; hz -= rgt.Z end
+
+                local hMag = math.sqrt(hx * hx + hz * hz)
+                local vx, vy, vz = 0, 0, 0
+                if hMag > 0 then vx = hx / hMag; vz = hz / hMag end
+                if UserInputService:IsKeyDown(Enum.KeyCode.Space) then vy = 1 end
+                if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then vy = -1 end
+
+                if hMag > 0 or vy ~= 0 then
+                    local speed = globals.Fly.Speed or 100
+                    hrp.CFrame = hrp.CFrame + V3(vx * speed * dt, vy * speed * dt, vz * speed * dt)
+                else
+                    -- No input: hold position against gravity by re-asserting CFrame.
+                    hrp.CFrame = hrp.CFrame
+                end
+            end
         end)
     end
 
     function Fly.disable()
         globals.Fly.Enabled = false
-        stopVelocity()
+        stopMovement()
         restore()
     end
 
     function Fly.update()
         if not globals.Fly.Enabled then
-            if activeChar then
-                stopVelocity()
-                restore()
-            end
+            if activeChar then stopMovement(); restore() end
             return
         end
 
         local char, hum, hrp = getCharacter()
-        if not char then
-            restore()
-            return
-        end
+        if not char then restore(); return end
 
         -- Seats/vehicles own the character's assembly; do not fight them.
         if hum.SeatPart then
-            if activeChar then
-                stopVelocity()
-                restore()
-            end
+            if activeChar then stopMovement(); restore() end
             return
         end
 
         if activeChar ~= char or activeHrp ~= hrp then
             restore()
-            activeChar         = char
-            activeHum          = hum
-            activeHrp          = hrp
+            activeChar, activeHum, activeHrp = char, hum, hrp
             savedPlatformStand = hum.PlatformStand
             startWatchers(hrp)
         end
-
-        -- PlatformStand disables the Humanoid controller entirely, so the
-        -- velocity write below is the sole mover — no more fighting the
-        -- WalkSpeed spring (AR2 drives WalkSpeed from MoveSpeedSpring every
-        -- frame, which brakes the root toward ~16-24 and causes snapback).
-        if not hum.PlatformStand then hum.PlatformStand = true end
-        if hrp.Anchored then hrp.Anchored = false end
-
-        local cam = Services.Camera
-        local move = ZERO
-        if cam and not UserInputService:GetFocusedTextBox() then
-            local look  = cam.CFrame.LookVector
-            local right = cam.CFrame.RightVector
-
-            if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += look end
-            if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= look end
-            if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += right end
-            if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= right end
-            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then move += UP end
-            if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then move -= UP end
-        end
-
-        local target = ZERO
-        if move.Magnitude > 0 then
-            target = move.Unit * globals.Fly.Speed
-        end
-
-        -- Smoothly approach the target velocity instead of snapping to it.
-        -- Reaches ~63% of the gap in ~0.03s; fast enough to feel instant,
-        -- slow enough to avoid instantaneous velocity jumps that trigger
-        -- server position rollback (rubberband).
-        local now = os.clock()
-        local dt = lastUpdateTime > 0 and (now - lastUpdateTime) or 0.016
-        lastUpdateTime = now
-        local alpha = math.min(1, dt * 30)
-
-        local velocity = hrp.AssemblyLinearVelocity
-        local nextVel = velocity + (target - velocity) * alpha
-
-        -- Cap magnitude at Fly.Speed so the server never sees a velocity
-        -- it would consider impossible and roll back.
-        local maxSpeed = globals.Fly.Speed or 100
-        if nextVel.Magnitude > maxSpeed then
-            nextVel = nextVel.Unit * maxSpeed
-        end
-
-        lastRealVelocity    = nextVel
-        Fly.realVelocity    = nextVel
-        hrp.AssemblyLinearVelocity = nextVel
     end
 end
