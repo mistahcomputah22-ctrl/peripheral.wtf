@@ -40,40 +40,44 @@ end
 local BASE_DIR = resolveBaseDir()
 
 local function import(relPath)
-    local fullPath = BASE_DIR .. relPath
     local content, readErr
 
-    -- Try the BASE_DIR-prefixed path first, then fall back to raw relPath.
-    -- Some executors resolve readfile/isfile under different roots, so don't
-    -- trust isfile alone; attempt the read directly.
+    -- Try multiple path candidates directly with readfile. Some executors
+    -- resolve isfile/readfile under different roots, so don't trust a single
+    -- BASE_DIR prefix; attempt each plausible path until one reads.
+    local candidates = {
+        BASE_DIR .. relPath,
+        relPath,
+        "peripheral.wtf/" .. relPath,
+        "peripheral/" .. relPath,
+        "my-project/" .. relPath,
+    }
+
     if type(readfile) == "function" then
-        local ok, res = pcall(readfile, fullPath)
-        if ok and type(res) == "string" then
-            content = res
-        else
-            readErr = tostring(res)
-            local ok2, res2 = pcall(readfile, relPath)
-            if ok2 and type(res2) == "string" then
-                content = res2
-                readErr = nil
+        for _, path in ipairs(candidates) do
+            local ok, res = pcall(readfile, path)
+            if ok and type(res) == "string" then
+                content = res
+                fullPath = path
+                break
             end
+            readErr = tostring(res)
         end
     end
 
     if type(content) ~= "string" then
         error(string.format(
             "[peripheral.wtf] Module file not found: %s (%s)",
-            fullPath, tostring(readErr)
+            relPath, tostring(readErr)
         ))
     end
 
     local chunk, compileErr = loadstring(content, "@" .. relPath)
     if not chunk then
-        error(string.format("[peripheral.wtf] Failed to compile %s: %s", fullPath, tostring(compileErr)))
+        error(string.format("[peripheral.wtf] Failed to compile %s: %s", relPath, tostring(compileErr)))
     end
     return chunk()
 end
-
 local libOk, libErr = pcall(import, "ui/library.lua")
 if not libOk then
     error(string.format(
