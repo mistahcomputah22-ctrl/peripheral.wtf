@@ -1,20 +1,23 @@
 --!optimize 2
 --!nocheck
 
--- AR2 fly: Humanoid-driven movement bypass.
+-- AR2 fly rewrite: Humanoid-driven movement bypass with proper respawn handling.
 --
--- Instead of fighting the physics solver with CFrame/velocity writes (which
--- the server validates and rolls back = rubberband), this version works WITH
--- the Humanoid controller:
+-- Strategy: work WITH the Humanoid controller instead of fighting the physics
+-- solver (CFrame/velocity writes get validated and rolled back = rubberband).
+--
 --   * PlatformStand = false (Humanoid stays in control of movement)
---   * WalkSpeed = Fly.Speed (overridden every frame so the game's
---     MoveSpeedSpring can't brake us back to ~16-24)
---   * Humanoid:Move(direction, true) every frame (uses Roblox's own
---     humanoid movement, which the server expects and accepts)
---   * Vertical: AssemblyLinearVelocity.Y set directly (small Y-only changes
---     don't trigger position rollback the way full velocity writes do)
+--   * WalkSpeed = Fly.Speed (overridden every frame so MoveSpeedSpring can't
+--     brake us back to ~16-24)
+--   * Humanoid:Move(direction, true) every frame (Roblox's own humanoid
+--     movement, which the server expects and accepts)
+--   * Vertical: only touch AssemblyLinearVelocity.Y when Space/Ctrl is held,
+--     and only when the value actually changes (avoids constant velocity writes
+--     that trigger anti-cheat)
+--   * CharacterAdded listener: fly transfers cleanly to the new character after
+--     death/respawn instead of relying on frame-polling to notice
 --
--- This is the most "legitimate" movement method available client-side.
+-- The goal is the most "legitimate" movement method available client-side.
 
 return function(Ctx)
     local Services         = Ctx.Services
@@ -27,17 +30,18 @@ return function(Ctx)
     local Fly = Ctx.Fly or {}
     Ctx.Fly = Fly
 
-    local UP   = V3(0, 1, 0)
     local ZERO = V3(0, 0, 0)
 
     local activeChar, activeHum, activeHrp, savedWalkSpeed, savedPlatformStand
     local heartbeatConn, anchorConn, renderConn
+    local charAddedConn, charRemovingConn
     local nextOwnerCheck = 0
 
     local function getCharacter()
         local char = LocalPlayer.Character
         if not char or not char.Parent then return nil end
 
+        -- Fast path: already tracking this character and it's alive.
         if char == activeChar and activeHum and activeHum.Parent
             and activeHrp and activeHrp.Parent and activeHum.Health > 0 then
             return char, activeHum, activeHrp
@@ -67,19 +71,19 @@ return function(Ctx)
         end
 
         activeChar, activeHum, activeHrp, savedWalkSpeed, savedPlatformStand = nil, nil, nil, nil, nil
-        Fly.realVelocity = nil
     end
 
     local function stopMovement()
         local _, hum, hrp = getCharacter()
         if hrp and not (hum and hum.SeatPart) then
-            pcall(function() hrp.AssemblyLinearVelocity = ZERO end)
+            -- Let physics carry momentum naturally; zeroing velocity causes a
+            -- hard stop that the server rolls back (rubberband).
             pcall(function() hrp.AssemblyAngularVelocity = ZERO end)
         end
     end
 
     local function startWatchers(hrp)
-        -- Heartbeat: network ownership + anchored clearance only.
+        -- Heartbeat: network ownership + anchored clearance only (cheap).
         heartbeatConn = RunService.Heartbeat:Connect(function()
             if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Parent then return end
 
@@ -105,15 +109,15 @@ return function(Ctx)
 
             -- Keep Humanoid in control (no PlatformStand), but override its
             -- WalkSpeed so the game's MoveSpeedSpring can't brake us.
-            if activeHum.WalkSpeed ~= (globals.Fly.Speed or 100) then
-                activeHum.WalkSpeed = globals.Fly.Speed or 100
+            local targetSpeed = globals.Fly.Speed or 60
+            if activeHum.WalkSpeed ~= targetSpeed then
+                activeHum.WalkSpeed = targetSpeed
             end
             if activeHum.PlatformStand then
                 activeHum.PlatformStand = false
             end
 
             local cam = Services.Camera
-            local move = ZERO
             if cam and not UserInputService:GetFocusedTextBox() then
                 local look = cam.CFrame.LookVector
                 local right = cam.CFrame.RightVector
@@ -142,33 +146,54 @@ return function(Ctx)
                     activeHum:Move(V3(vx, 0, vz), true)
                 end
 
-                -- Vertical: direct Y velocity (small changes, less likely to
-                -- trigger server position rollback than full velocity writes).
+                -- Vertical: only write velocity when actively moving up/down,
+                -- and only when the value changes (avoids constant writes).
                 if vy ~= 0 then
                     local curVel = hrp.AssemblyLinearVelocity
-                    hrp.AssemblyLinearVelocity = V3(curVel.X, vy * (globals.Fly.Speed or 100), curVel.Z)
+                    local targetY = vy * targetSpeed
+                    if math.abs(curVel.Y - targetY) > 0.5 then
+                        hrp.AssemblyLinearVelocity = V3(curVel.X, targetY, curVel.Z)
+                    end
                 end
             end
         end)
     end
 
+    local function enableOnChar(char)
+        task.wait(0.1)
+        local c, hum, hrp = getCharacter()
+        if not c then return end
+        if activeChar == c and activeHrp == hrp then return end
+        restore()
+        activeChar, activeHum, activeHrp = c, hum, hrp
+        savedWalkSpeed = hum.WalkSpeed
+        savedPlatformStand = hum.PlatformStand
+        startWatchers(hrp)
+    end
+
     function Fly.disable()
         globals.Fly.Enabled = false
         stopMovement()
+        disconnectWatchers()
         restore()
     end
 
     function Fly.update()
         if not globals.Fly.Enabled then
-            if activeChar then stopMovement(); restore() end
+            if activeChar then stopMovement(); disconnectWatchers(); restore() end
             return
         end
 
         local char, hum, hrp = getCharacter()
-        if not char then restore(); return end
+        if not char then
+            -- Character dead or missing: release watchers but stay enabled so
+            -- we re-attach on respawn via CharacterAdded.
+            if activeChar then disconnectWatchers(); restore() end
+            return
+        end
 
         if hum.SeatPart then
-            if activeChar then stopMovement(); restore() end
+            if activeChar then stopMovement(); disconnectWatchers(); restore() end
             return
         end
 
@@ -180,4 +205,17 @@ return function(Ctx)
             startWatchers(hrp)
         end
     end
+
+    -- Wire up respawn: when the character dies and respawns, re-enable fly on
+    -- the new character so it doesn't stop working after death.
+    charAddedConn = LocalPlayer.CharacterAdded:Connect(function()
+        if globals.Fly.Enabled then
+            enableOnChar(LocalPlayer.Character)
+        end
+    end)
+
+    charRemovingConn = LocalPlayer.CharacterRemoving:Connect(function()
+        disconnectWatchers()
+        restore()
+    end)
 end
