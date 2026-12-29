@@ -51,6 +51,9 @@ local function import(relPath)
         "peripheral.wtf/" .. relPath,
         "peripheral/" .. relPath,
         "my-project/" .. relPath,
+        -- Absolute Windows path: executors sometimes sandbox readfile to their
+        -- own workspace but still allow absolute paths within it.
+        "C:/Users/mistah conputahsigma/Desktop/peripheral.wtf/" .. relPath,
     }
 
     if type(readfile) == "function" then
