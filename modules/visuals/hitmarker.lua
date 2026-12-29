@@ -36,22 +36,31 @@ local SHOT_LOG_LIFE = 6 -- seconds each entry stays on screen
 local SHOT_CONFIRM_WINDOW = 1.5 -- seconds to wait for the server's "Bullet Damage"
 local CONFIRM_COLOR = RGB(120, 255, 120)
 
+local function shotText(username, dmg, part, dist, suffix)
+    return string.format("hit %s for %s at %s at %s%s",
+        tostring(username), tostring(dmg), tostring(part or "?"), tostring(dist), suffix or "")
+end
+
 local function addShotLog(username, part, damage, distance, invalidated)
     local text, color
     if invalidated then
         text = "shot invalidated"
         color = RGB(255, 60, 60)
     else
-        local dmg = type(damage) == "number" and math.floor(damage + 0.5) or "?"
-        local dist = type(distance) == "number" and math.floor(distance + 0.5) or "?"
-        text = string.format("hit %s in %s for %s at %s studs",
-            tostring(username), tostring(part or "?"), tostring(dmg), tostring(dist))
+        text = shotText(username,
+            type(damage) == "number" and math.floor(damage + 0.5) or "?",
+            part,
+            type(distance) == "number" and math.floor(distance + 0.5) or "?")
         color = RGB(255, 255, 255)
     end
 
     table.insert(shotLogEntries, 1, {
         text = text,
         color = color,
+        username = username,
+        part = part,
+        dmg = type(damage) == "number" and math.floor(damage + 0.5) or "?",
+        dist = type(distance) == "number" and math.floor(distance + 0.5) or "?",
         expireAt = os.clock() + SHOT_LOG_LIFE,
         confirmed = false, -- flips true when the server sends "Bullet Damage"
         drawing = nil,
@@ -67,13 +76,17 @@ end
 
 -- The game feeds inbound "Bullet Damage" (Client.Libraries.Bullets) into its
 -- damage numbers + hit feedback, so receiving it proves the hit registered
--- server-side. Mark the newest unconfirmed entry.
-local function confirmNewestShot()
+-- server-side. Mark the newest unconfirmed entry; a3 of that packet is the
+-- damage the server actually applied, so show that number.
+local function confirmNewestShot(serverDamage)
     for _, e in ipairs(shotLogEntries) do
         if not e.confirmed then
             e.confirmed = true
             if not e.invalidated then
-                e.text = e.text .. " (confirmed)"
+                if type(serverDamage) == "number" then
+                    e.dmg = math.floor(serverDamage + 0.5)
+                end
+                e.text = shotText(e.username, e.dmg, e.part, e.dist, " (confirmed)")
                 e.color = CONFIRM_COLOR
                 e._text, e._color = nil, nil -- force redraw next frame
             end
@@ -359,9 +372,9 @@ local hitSound = Instance.new("Sound")
         end)
         if not ok or type(network) ~= "table" then return end
         local okAdd, result = pcall(function()
-            return network:Add("Bullet Damage", function()
+            return network:Add("Bullet Damage", function(a1, a2, a3, a4)
                 if not hitmarkerActive then return end
-                confirmNewestShot()
+                confirmNewestShot(type(a3) == "number" and a3 or nil)
             end)
         end)
         if okAdd then

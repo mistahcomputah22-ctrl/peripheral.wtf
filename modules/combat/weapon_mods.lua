@@ -48,6 +48,32 @@ return function(Ctx)
         network:Send("Character Reload Firearm Clear", id, ammoId)
     end
 
+    -- Remove OnReload's `if player.Sitting then return false` gate: wrap the
+    -- equipped item's OnReload so it never sees Sitting. The flip is scoped
+    -- to the synchronous call (the async reload callbacks never re-check).
+    -- Installed on every equip, so the game's own R keybind reloads while
+    -- seated too — not just our R handler below.
+    local function stripReloadSitting(item)
+        while type(item) == "table" do
+            if not item.__psReloadStripped then
+                local orig = item.OnReload
+                if type(orig) == "function" then
+                    item.__psReloadStripped = true
+                    item.OnReload = function(gun, charClass, itemData, ...)
+                        if not (charClass and charClass.Sitting) then
+                            return orig(gun, charClass, itemData, ...)
+                        end
+                        charClass.Sitting = false
+                        local r = table.pack(pcall(orig, gun, charClass, itemData, ...))
+                        charClass.Sitting = true
+                        return table.unpack(r, 1, r.n)
+                    end
+                end
+            end
+            item = item.__item -- wrapper tables delegate to the inner item
+        end
+    end
+
     local function hookReload()
         if not State.instantReloadEnabled then return end
         local inner = getEquippedInner()
@@ -92,6 +118,11 @@ return function(Ctx)
             task.wait(0.1)
             pcall(function()
                 hookReload()
+                local okRaw, rawItem = pcall(function()
+                    local c = getPlayerChar()
+                    return c and c.EquippedItem or nil
+                end)
+                if okRaw and rawItem then stripReloadSitting(rawItem) end
                 local inner = getEquippedInner()
                 if inner and inner.Name and type(getWeaponPhysics) == "function" then
                     State.bulletSpeed, Constants.projectile_grav = getWeaponPhysics(inner.Name)
@@ -477,32 +508,31 @@ return function(Ctx)
     -- ------------------------------------------------------------------
     -- Vehicle combat. The game's render step gates UseItem dispatch on
     -- `not humanoid.Sitting` (Client.Classes.Characters), so while seated
-    -- EquippedItem.OnUse never runs no matter what the input flags say —
-    -- and OnReload flat-out returns on `if player.Sitting`. While seated
-    -- with a firearm equipped we run the game's own paths ourselves:
+    -- EquippedItem.OnUse never runs no matter what the input flags say.
+    -- While seated with a firearm equipped (Equip in Vehicle toggle) we
+    -- run the game's own paths ourselves:
     --   MouseButton1 -> mirror networkedItemUsage: UsingItem = true then
     --                   item:OnUse(char) — automatic guns keep firing while
     --                   UseItemInput stays true, semis fire once per press
-    --   R            -> flip char.Sitting off around OnReload's synchronous
-    --                   gate, restore right after (the async reload
-    --                   callbacks never re-check Sitting)
+    --   R            -> OnReload directly (the Sitting gate is already
+    --                   stripped by stripReloadSitting on equip; the flip
+    --                   here is a belt-and-suspenders fallback)
     -- ------------------------------------------------------------------
-    local vehicleConns = nil
     local function applyVehicleCombat(enabled)
-        State.VehicleCombat = enabled and true or false
-        if vehicleConns then
-            for _, conn in ipairs(vehicleConns) do
+        if State.Connections.vehicleCombat then
+            for _, conn in ipairs(State.Connections.vehicleCombat) do
                 pcall(function() conn:Disconnect() end)
             end
-            vehicleConns = nil
+            State.Connections.vehicleCombat = nil
         end
         if not enabled then return end
 
         local UIS = game:GetService("UserInputService")
-        vehicleConns = {}
+        local conns = {}
+        State.Connections.vehicleCombat = conns
 
         local function getVehicleFirearm()
-            if not State.VehicleCombat then return nil, nil end
+            if not State.equipAnywhere then return nil, nil end
             local char = getPlayerChar()
             if not char or not char.Sitting or not char.EquippedItem then return nil, nil end
             local item = char.EquippedItem
@@ -511,7 +541,7 @@ return function(Ctx)
         end
 
         -- Fire
-        table.insert(vehicleConns, UIS.InputBegan:Connect(function(input, processed)
+        table.insert(conns, UIS.InputBegan:Connect(function(input, processed)
             if processed then return end
             if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
             local char, item = getVehicleFirearm()
@@ -525,18 +555,19 @@ return function(Ctx)
                 char.UsingItem = false
             end)
         end))
-        table.insert(vehicleConns, UIS.InputEnded:Connect(function(input)
+        table.insert(conns, UIS.InputEnded:Connect(function(input)
             if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
             local char = getPlayerChar()
             if char then char.UseItemInput = false end
         end))
 
-        -- Reload (Sitting-bypass shim around OnReload's synchronous gate)
-        table.insert(vehicleConns, UIS.InputBegan:Connect(function(input, processed)
+        -- Reload
+        table.insert(conns, UIS.InputBegan:Connect(function(input, processed)
             if processed then return end
             if input.KeyCode ~= Enum.KeyCode.R then return end
             local char, item = getVehicleFirearm()
             if not char or type(item.OnReload) ~= "function" then return end
+            stripReloadSitting(item)
             local wasSitting = char.Sitting
             char.Sitting = false
             pcall(item.OnReload, item, char, nil)

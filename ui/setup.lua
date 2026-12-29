@@ -490,10 +490,14 @@ return function(Ctx)
             State.instantReloadEnabled = v
             if v and not State.reloadHooked then Combat.hookReload() end
         end)
+        addToggle(WepMods, "AmmoDupeEnabled", "Ammo Dupe (reload replay)", globals.AmmoDupe.Enabled, function(v)
+            globals.AmmoDupe.Enabled = v
+        end)
+        addSlider(WepMods, "AmmoDupeTimes", "Dupe Amount", 1, 10, globals.AmmoDupe.Times, function(v)
+            globals.AmmoDupe.Times = v
+        end)
         addToggle(WepMods, "EquipAnywhere", "Equip in Vehicle", State.equipAnywhere, function(v)
             if Combat.applyEquipAnywhere then Combat.applyEquipAnywhere(v) end
-        end)
-        addToggle(WepMods, "VehicleCombat", "Shoot/Reload in Vehicle", globals.VehicleCombat, function(v)
             if Combat.applyVehicleCombat then Combat.applyVehicleCombat(v) end
         end)
 

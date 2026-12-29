@@ -202,8 +202,77 @@ return function(Ctx)
         end
     end
 
+    -- Ammo dupe: AR2 reloads are client-initiated — "Initiated" opens a
+    -- server-side reload session, each "Committed" moves a round/mag, and
+    -- "Clear" closes it. With AmmoDupe enabled we announce a longer
+    -- LoopCount on "Initiated", replay the last "Committed" N times while
+    -- the session is still open (the game's own "Clear" is held back until
+    -- the replays are done), then let the "Clear" through. If the server
+    -- validates per commit the replays do nothing; if it trusts the open
+    -- session, rounds dupe. Default off.
+    local dupeSession = 0
+    local lastCommit = nil
+    local heldClear = nil
+
+    local function flushHeldClear()
+        if not heldClear then return end
+        local hc = heldClear
+        heldClear = nil
+        pcall(oldSend, hc.self, "Character Reload Firearm Clear", table.unpack(hc.args, 1, hc.args.n))
+    end
+
     local function wrappedSend(self, name, ...)
         if bannedPackets[name] then return end
+
+        local dupeCfg = globals.AmmoDupe
+        if dupeCfg and dupeCfg.Enabled and (dupeCfg.Times or 0) > 0 then
+            local times = math.floor(dupeCfg.Times)
+
+            if name == "Character Reload Firearm Initiated" then
+                flushHeldClear() -- a reload interrupted the previous one
+                dupeSession += 1
+                lastCommit = nil
+                local args = table.pack(...)
+                if type(args[3]) == "table" then
+                    -- Announce the longer session without touching the
+                    -- game's own case table (it drives the reload animation).
+                    local copy = table.clone(args[3])
+                    copy.LoopCount = (copy.LoopCount or 0) + times
+                    args[3] = copy
+                end
+                return oldSend(self, name, table.unpack(args, 1, args.n))
+            end
+
+            if name == "Character Reload Firearm Committed" then
+                lastCommit = table.pack(...)
+                return oldSend(self, name, table.unpack(lastCommit, 1, lastCommit.n))
+            end
+
+            if name == "Character Reload Firearm Clear" then
+                dupeSession += 1
+                local session = dupeSession
+                local clearArgs = table.pack(...)
+                local commitArgs = lastCommit
+                lastCommit = nil
+                if commitArgs then
+                    heldClear = { self = self, args = clearArgs }
+                    for i = 1, times do
+                        task.delay(i * 0.1, function()
+                            if session ~= dupeSession then return end
+                            if not (globals.AmmoDupe and globals.AmmoDupe.Enabled) then return end
+                            pcall(oldSend, self, "Character Reload Firearm Committed",
+                                table.unpack(commitArgs, 1, commitArgs.n))
+                        end)
+                    end
+                    task.delay(times * 0.1 + 0.05, function()
+                        if session ~= dupeSession then return end
+                        flushHeldClear()
+                    end)
+                    return
+                end
+                return oldSend(self, name, table.unpack(clearArgs, 1, clearArgs.n))
+            end
+        end
 
         if name == "Character State Report" then
             local args = table.pack(...)

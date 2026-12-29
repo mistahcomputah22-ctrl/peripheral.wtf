@@ -354,7 +354,7 @@ return function(Ctx)
         NoFallDamage      = false,
         InfiniteJump      = false,
         AntiAFK           = false,
-        VehicleCombat     = false,
+        AmmoDupe          = { Enabled = false, Times = 3 },
         ZombieFarm        = { Enabled = false, Range = 9, Interval = 0.6 },
     }
 
