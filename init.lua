@@ -289,9 +289,11 @@ local function Cleanup()
     if State.Connections.charEquipResetConn then State.Connections.charEquipResetConn:Disconnect() end
     if State.Connections.fireModeEquipConn  then State.Connections.fireModeEquipConn:Disconnect() end
     if State.fireModeEquipConn              then State.fireModeEquipConn:Disconnect() end
+    if State.fireModeChildConn              then State.fireModeChildConn:Disconnect() end
     if State.allFireModesConn               then State.allFireModesConn:Disconnect() end
     if State.Connections.allFireModesConn   then State.Connections.allFireModesConn:Disconnect() end
     if State.reloadEquipConn                then State.reloadEquipConn:Disconnect() end
+    if State.reloadChildConn                then State.reloadChildConn:Disconnect() end
     if State.Connections.reloadEquipConn    then State.Connections.reloadEquipConn:Disconnect() end
     if State.gunEquipConn                   then State.gunEquipConn:Disconnect() end
     if State.Connections.predConn           then State.Connections.predConn:Disconnect() end
@@ -353,6 +355,7 @@ local function Cleanup()
     State.instantReloadEnabled   = false
     State.reloadHooked           = false
     State.originalOnReload       = nil
+    State.allFireModesPending    = nil
     State.customLightMode        = false
     State.CurrentTarget          = nil
     State.CurrentTargetPart      = nil

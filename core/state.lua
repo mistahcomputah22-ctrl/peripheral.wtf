@@ -117,9 +117,12 @@ return function(Ctx)
         allFireModes       = false,
         allFireModes_table = { "Automatic", "Semiautomatic", "Burst" },
         allFireModesConn   = nil,
+        allFireModesPending = nil,
         gunEquipConn       = nil,
         reloadEquipConn    = nil,
+        reloadChildConn    = nil,
         fireModeEquipConn  = nil,
+        fireModeChildConn  = nil,
 
         equipAnywhere       = false,
         equipAnywhereHooked = false,
@@ -319,6 +322,7 @@ return function(Ctx)
             KillColor = RGB(255, 80, 80),
             Duration  = 0.25,
         },
+        ShotLogEnabled = false,
 
         Tracer = {
             Enabled      = true,

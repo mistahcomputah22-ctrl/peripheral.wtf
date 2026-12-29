@@ -86,16 +86,30 @@ return function(Ctx)
             State.reloadEquipConn = nil
         end
         local char = getPlayerChar()
-        if not char or not char.EquipmentChanged then return end
+        if not char then return end
 
-        State.reloadEquipConn = char.EquipmentChanged:Connect(function()
+        local function onEquip()
             task.wait(0.1)
             hookReload()
             local inner = getEquippedInner()
             if inner and inner.Name then
                 State.bulletSpeed, Constants.projectile_grav = getWeaponPhysics(inner.Name)
             end
-        end)
+            if State.allFireModesPending then
+                applyAllFireModes(true)
+            end
+        end
+
+        if char.EquipmentChanged and type(char.EquipmentChanged.Connect) == "function" then
+            State.reloadEquipConn = char.EquipmentChanged:Connect(onEquip)
+        end
+
+        local equippedFolder = char:FindFirstChild("Equipped")
+        if equippedFolder then
+            State.reloadChildConn = equippedFolder.ChildAdded:Connect(function()
+                task.defer(onEquip)
+            end)
+        end
     end
 
     local function applyAllFireModes(enabled)
@@ -125,6 +139,7 @@ return function(Ctx)
                 restoreTracked(nil)
                 table.clear(originals)
             end
+            if enabled then State.allFireModesPending = true else State.allFireModesPending = nil end
             return
         end
 
@@ -134,8 +149,11 @@ return function(Ctx)
                 restoreTracked(nil)
                 table.clear(originals)
             end
+            if enabled then State.allFireModesPending = true else State.allFireModesPending = nil end
             return
         end
+
+        State.allFireModesPending = nil
 
         if enabled then
             if inner.FireModes ~= State.allFireModes_table then
@@ -180,6 +198,7 @@ return function(Ctx)
             end
             restoreTracked(inner)
             table.clear(originals)
+            State.allFireModesPending = nil
         end
     end
 
@@ -193,11 +212,22 @@ return function(Ctx)
         end)
         if not ok or not pc or not pc.Character then return end
 
-        if not pc.Character.EquipmentChanged then return end
-        State.fireModeEquipConn = pc.Character.EquipmentChanged:Connect(function()
+        local char = pc.Character
+        local function onEquip()
             task.wait(0.1)
             if State.allFireModes then applyAllFireModes(true) end
-        end)
+        end
+
+        if char.EquipmentChanged and type(char.EquipmentChanged.Connect) == "function" then
+            State.fireModeEquipConn = char.EquipmentChanged:Connect(onEquip)
+        end
+
+        local equippedFolder = char:FindFirstChild("Equipped")
+        if equippedFolder then
+            State.fireModeChildConn = equippedFolder.ChildAdded:Connect(function()
+                task.defer(onEquip)
+            end)
+        end
     end
 
     local noSpreadWrapper
