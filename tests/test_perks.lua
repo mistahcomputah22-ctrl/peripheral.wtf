@@ -1,6 +1,5 @@
 -- Behavioral tests for modules/perks.lua:
---   * perk injection via ActivePerks
---   * forcePerk / forceCategory single/category forcing
+--   * perk injection via ActivePerks (Apply All Perks)
 
 local H = require("./harness")
 local S = require("./support")
@@ -155,71 +154,6 @@ local tests = {
         local ok = Ctx.Perks.apply(true)
         H.truthy(ok, "apply true works")
         H.truthy(has(obj.ActivePerks, "Athletic Gear"), "injection works")
-    end,
-
-    --[[ forcePerk adds a single perk by name ]]
-    function()
-        local env, lp, fx, Ctx = makeCtx()
-        local _, obj = fx.addChar("local")
-        H.eq(Ctx.Perks.forcePerk("Athletic Gear", true), true, "forcePerk returns true")
-        H.truthy(has(obj.ActivePerks, "Athletic Gear"), "single perk added by forcePerk")
-    end,
-
-    --[[ forcePerk removes a single perk by name ]]
-    function()
-        local env, lp, fx, Ctx = makeCtx()
-        local _, obj = fx.addChar("local", { "Athletic Gear" })
-        H.eq(Ctx.Perks.forcePerk("Athletic Gear", false), true, "forcePerk remove returns true")
-        H.truthy(not has(obj.ActivePerks, "Athletic Gear"), "single perk removed by forcePerk")
-    end,
-
-    --[[ forcePerk does not duplicate an already-present perk ]]
-    function()
-        local env, lp, fx, Ctx = makeCtx()
-        local _, obj = fx.addChar("local", { "Athletic Gear" })
-        Ctx.Perks.forcePerk("Athletic Gear", true)
-        local count = 0
-        for _, v in ipairs(obj.ActivePerks) do
-            if v == "Athletic Gear" then count = count + 1 end
-        end
-        H.eq(count, 1, "forcePerk does not duplicate existing perk")
-    end,
-
-    --[[ forcePerk works when master toggle is off ]]
-    function()
-        local env, lp, fx, Ctx = makeCtx()
-        local _, obj = fx.addChar("local")
-        Ctx.Perks.apply(false)
-        H.eq(Ctx.Perks.forcePerk("Climbing Gear", true), true, "forcePerk works with master off")
-        H.truthy(has(obj.ActivePerks, "Climbing Gear"), "climbing gear added with master off")
-        Ctx.Perks.forcePerk("Climbing Gear", false)
-        H.truthy(not has(obj.ActivePerks, "Climbing Gear"), "climbing gear removed with master off")
-    end,
-
-    --[[ forceCategory forces all perks in a category ]]
-    function()
-        local env, lp, fx, Ctx = makeCtx()
-        local _, obj = fx.addChar("local")
-        H.eq(Ctx.Perks.forceCategory("Movement", true), true, "forceCategory Movement returns true")
-        H.truthy(has(obj.ActivePerks, "Athletic Gear"), "Athletic Gear added via Movement")
-        H.truthy(has(obj.ActivePerks, "Climbing Gear"), "Climbing Gear added via Movement")
-        H.truthy(has(obj.ActivePerks, "Padded Soles"), "Padded Soles added via Movement")
-    end,
-
-    --[[ forceCategory removes all perks in a category ]]
-    function()
-        local env, lp, fx, Ctx = makeCtx()
-        local _, obj = fx.addChar("local", { "Athletic Gear", "Climbing Gear", "Padded Soles" })
-        H.eq(Ctx.Perks.forceCategory("Movement", false), true, "forceCategory Movement off returns true")
-        H.truthy(not has(obj.ActivePerks, "Athletic Gear"), "Athletic Gear removed via Movement")
-        H.truthy(not has(obj.ActivePerks, "Climbing Gear"), "Climbing Gear removed via Movement")
-        H.truthy(not has(obj.ActivePerks, "Padded Soles"), "Padded Soles removed via Movement")
-    end,
-
-    --[[ forceCategory with invalid category returns false ]]
-    function()
-        local env, lp, fx, Ctx = makeCtx()
-        H.eq(Ctx.Perks.forceCategory("Nope", true), false, "forceCategory invalid returns false")
     end,
 }
 

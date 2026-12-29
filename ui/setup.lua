@@ -626,7 +626,7 @@ return function(Ctx)
             end,
         })
         addToggle(MiscBox, "KillSayEnabled", "Kill Say", globals.KillSay.Enabled, function(v) globals.KillSay.Enabled = v end)
-        addToggle(MiscBox, "ForcePerksMisc", "Force All Perks", false, function(v)
+        addToggle(MiscBox, "ApplyPerksMisc", "Apply All Perks", false, function(v)
             if Ctx.Perks then Ctx.Perks.apply(v) end
         end)
 
@@ -643,21 +643,6 @@ return function(Ctx)
             if customFovToggle and customFovToggle.state then Misc.applyCustomFOV(true, v) end
         end)
         addToggle(PlayerBox, "NoSprintPenalty", "No Sprint Penalty", false, function(v) Misc.applyNoSprintPenalty(v) end)
-
-        local PerkCats = col2:AddSection("Perk Categories")
-        local catNames = { "Movement", "Survival", "Combat", "Event", "Utility" }
-        local catPrev = {}
-        for _, cat in ipairs(catNames) do
-            catPrev[cat] = false
-            addList(PerkCats, "PerkCat" .. cat, cat .. " Perks", { "Off", "On" }, "Off", function(v)
-                if not Ctx.Perks then return end
-                local enabled = (v == "On")
-                if enabled ~= catPrev[cat] then
-                    Ctx.Perks.forceCategory(cat, enabled)
-                    catPrev[cat] = enabled
-                end
-            end)
-        end
     end
 
     local function buildSettingsTab(tab)
