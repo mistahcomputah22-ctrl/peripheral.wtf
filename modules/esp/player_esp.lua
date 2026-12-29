@@ -1,6 +1,17 @@
 --!optimize 2
 --!nocheck
 
+-- Player ESP with two performance additions on top of the original per-frame
+-- update loop:
+--   * View-frustum culling in camera space (culls players outside the FOV cone
+--     before the expensive WorldToViewportPoint call).
+--   * Object pooling: Drawing objects are reused across players (join / respawn
+--     / leave) instead of being created and destroyed each time.
+--
+-- Removed from the earlier overhaul: no distance-tiered update throttling and
+-- no interpolation -- every player updates every frame at the raw projected
+-- position, exactly as before.
+
 return function(Ctx)
     local Services      = Ctx.Services
     local Players       = Services.Players
@@ -36,9 +47,51 @@ return function(Ctx)
     local BOT_OFF   = 2.36
     local ROOT_FRAC = TOP_OFF / (TOP_OFF + BOT_OFF)
 
-    -- Boxes / health bars beyond this range are sub-pixel clutter anyway.
     local FAR_RENDER_LIMIT    = 1500
     local FAR_RENDER_LIMIT_SQ = FAR_RENDER_LIMIT * FAR_RENDER_LIMIT
+
+    -- Object pool: Drawing objects reused across players instead of created on
+    -- join/respawn and destroyed on leave. Keyed by drawing kind. Backed by
+    -- State so the pool survives module reloads and can be cleared on unload.
+    local drawPool    = State.ESPDrawPool or { Line = {}, Quad = {}, Text = {} }
+    local drawKind    = State.DrawKind or setmetatable({}, { __mode = "k" })
+    State.ESPDrawPool = drawPool
+    State.DrawKind    = drawKind
+
+    local function poolAcquire(kind)
+        local pool = drawPool[kind]
+        local obj = #pool > 0 and table.remove(pool)
+        if not obj then
+            if kind == "Line" then obj = makeLine()
+            elseif kind == "Quad" then obj = makeQuad()
+            elseif kind == "Text" then obj = makeText(13, 5)
+            else obj = makeLine() end
+        end
+        drawKind[obj] = kind
+        pcall(function() setrenderproperty(obj, "Visible", false) end)
+        return obj
+    end
+
+    local function poolRelease(obj)
+        if not obj then return end
+        local kind = drawKind[obj]
+        local pool = kind and drawPool[kind]
+        if pool then
+            pcall(function() setrenderproperty(obj, "Visible", false) end)
+            table.insert(pool, obj)
+        else
+            pcall(function() obj:Remove() end)
+        end
+    end
+
+    local function clearDrawPool()
+        for kind, pool in next, drawPool do
+            for i = 1, #pool do
+                pcall(function() pool[i]:Remove() end)
+            end
+            table.clear(pool)
+        end
+    end
 
     local function propCache(data, obj)
         local c = data._c[obj]
@@ -75,7 +128,14 @@ return function(Ctx)
         end
     end
 
-    local function registerDraw(data, key, obj)
+    local function registerDraw(data, key, kind, size, zindex)
+        local obj = poolAcquire(kind)
+        if size and obj.Size ~= size then
+            setrenderproperty(obj, "Size", size)
+        end
+        if zindex and obj.ZIndex ~= zindex then
+            setrenderproperty(obj, "ZIndex", zindex)
+        end
         data[key] = obj
         data._drawList[#data._drawList + 1] = obj
         data._c[obj] = { vis = false }
@@ -172,34 +232,35 @@ return function(Ctx)
         }
         State.ESPObjects[player] = data
 
-        registerDraw(data, "BoxTop",    makeLine())
-        registerDraw(data, "BoxBottom", makeLine())
-        registerDraw(data, "BoxLeft",   makeLine())
-        registerDraw(data, "BoxRight",  makeLine())
-        registerDraw(data, "BoxFilled", makeQuad())
+        registerDraw(data, "BoxTop",    "Line")
+        registerDraw(data, "BoxBottom", "Line")
+        registerDraw(data, "BoxLeft",   "Line")
+        registerDraw(data, "BoxRight",  "Line")
+        registerDraw(data, "BoxFilled", "Quad")
 
         local corners = {
-            registerDraw(data, "CornerTLH", makeLine(2)), registerDraw(data, "CornerTLV", makeLine(2)),
-            registerDraw(data, "CornerTRH", makeLine(2)), registerDraw(data, "CornerTRV", makeLine(2)),
-            registerDraw(data, "CornerBLH", makeLine(2)), registerDraw(data, "CornerBLV", makeLine(2)),
-            registerDraw(data, "CornerBRH", makeLine(2)), registerDraw(data, "CornerBRV", makeLine(2)),
+            registerDraw(data, "CornerTLH", "Line"), registerDraw(data, "CornerTLV", "Line"),
+            registerDraw(data, "CornerTRH", "Line"), registerDraw(data, "CornerTRV", "Line"),
+            registerDraw(data, "CornerBLH", "Line"), registerDraw(data, "CornerBLV", "Line"),
+            registerDraw(data, "CornerBRH", "Line"), registerDraw(data, "CornerBRV", "Line"),
         }
         for i = 1, #corners do corners[i].Thickness = 2 end
 
-        local hpBG = registerDraw(data, "HPBarBG", Drawing.new("Line"))
+        local hpBG = registerDraw(data, "HPBarBG", "Line")
         hpBG.Thickness = 5; hpBG.Visible = false
-        local hpFG = registerDraw(data, "HPBar", Drawing.new("Line"))
+        local hpFG = registerDraw(data, "HPBar", "Line")
         hpFG.Thickness = 3; hpFG.Visible = false
 
-        registerDraw(data, "NameDraw", makeText(13, 5))
-        registerDraw(data, "WeapDraw", makeText(12, 5))
-        registerDraw(data, "DistDraw", makeText(12, 5))
-        registerDraw(data, "HPLabel", applyProps(Drawing.new("Text"), {
+        registerDraw(data, "NameDraw", "Text", 13, 5)
+        registerDraw(data, "WeapDraw", "Text", 12, 5)
+        registerDraw(data, "DistDraw", "Text", 12, 5)
+        registerDraw(data, "HPLabel",  "Text", 11, 5)
+        applyProps(data.HPLabel, {
             Size = 11, Font = 2, Center = true, Outline = true,
             OutlineColor = RGB(0, 0, 0), ZIndex = 5,
-        }))
+        })
 
-        local tracer = registerDraw(data, "Tracer", makeLine(1))
+        local tracer = registerDraw(data, "Tracer", "Line", nil, 1)
         tracer.Thickness = 1.5
     end
 
@@ -212,18 +273,13 @@ return function(Ctx)
         if data.ChildAddedConn        then data.ChildAddedConn:Disconnect() end
         if data.FolderRemovedConn     then data.FolderRemovedConn:Disconnect() end
 
-        -- No visibility-cache to invalidate here: the weak-keyed
-        -- VisibilityCache sweep in the render loop handles staleness.
         if data.Highlight then data.Highlight:Destroy() end
 
         for i = 1, #data._drawList do
-            local obj = data._drawList[i]
-            local c = data._c[obj]
-            if c and c.vis then
-                setrenderproperty(obj, "Visible", false)
-            end
-            pcall(function() obj:Remove() end)
+            poolRelease(data._drawList[i])
         end
+        table.clear(data._drawList)
+        table.clear(data._c)
 
         State.ESPObjects[player]              = nil
         State.HealthCache[player.UserId]      = nil
@@ -265,8 +321,6 @@ return function(Ctx)
             data._chamVis  = true
             data._nextChamVis = 0
             if data.Highlight then
-                -- A model destroyed out from under us leaves the Highlight
-                -- parent-locked; recreate instead of throwing every respawn.
                 local hl = data.Highlight
                 if not pcall(function() hl.Parent = character end) then
                     hl = Instance.new("Highlight")
@@ -309,8 +363,6 @@ return function(Ctx)
             data.Root      = nil
             data.Head      = nil
             if data.Highlight then
-                -- ChildRemoved fires after Destroy(): unparenting a locked
-                -- Highlight throws, which would skip the cache clears below.
                 pcall(function()
                     data.Highlight.Enabled = false
                     data.Highlight.Parent  = nil
@@ -394,10 +446,6 @@ return function(Ctx)
             return
         end
 
-        -- AR2 character objects carry UserId + Health (Stat table with Value/
-        -- Max) but NOT IsDead in current places — requiring all three keys in
-        -- the filtergc scan makes it match nothing and silently kills the
-        -- whole game-side health channel. IsDead stays as an optional gate.
         local okGc, objects = pcall(filtergc, "table", { Keys = { "UserId", "Health" } })
         if not okGc or type(objects) ~= "table" then
             table.clear(State.HealthCache)
@@ -409,9 +457,6 @@ return function(Ctx)
             local uid     = rawget(obj, "UserId")
             local health  = rawget(obj, "Health")
             local isDead  = rawget(obj, "IsDead")
-            -- No Instance liveness check here: filtergc hits reference
-            -- live game tables, and dead characters fail the Health/IsDead
-            -- gates below anyway.
             if type(uid) == "number"
                 and type(health) == "table"
                 and type(rawget(health, "Value")) == "number"
@@ -436,8 +481,6 @@ return function(Ctx)
         if cacheRebuildPending then return end
         cacheRebuildPending = true
         task.delay(delay, function()
-            -- Clear the flag even if the rebuild throws, or every later
-            -- schedule call is a silent no-op forever.
             local ok, err = pcall(rebuildAR2CharacterCache)
             cacheRebuildPending = false
             if not ok then
@@ -501,8 +544,6 @@ return function(Ctx)
     local function UpdateESP(mousePos, vpX, vpY)
         local esp = globals.ESP
 
-        -- Budgets and caches are shared with the aimbot, so keep them ticking
-        -- even while the ESP itself is switched off.
         State.RaycastCount       = 0
         State.AimbotRaycastCount = 0
         State.VisibilityFrame   += 1
@@ -536,7 +577,11 @@ return function(Ctx)
         local camCF     = Camera.CFrame
         local camPos    = camCF.Position
         local lookVec   = camCF.LookVector
-        local lx, ly, lz = lookVec.X, lookVec.Y, lookVec.Z
+        local rightVec  = camCF.RightVector
+        local upVec     = camCF.UpVector
+        local fov       = Camera.FieldOfView
+        local vTan      = math.tan(math.rad(fov * 0.5))
+        local aspect    = vpX / math.max(vpY, 1)
 
         local maxDist   = esp.MaxDistance
         local maxDistSq = maxDist * maxDist
@@ -589,12 +634,24 @@ return function(Ctx)
                 hideAll(data); continue
             end
 
-            if dx * lx + dy * ly + dz * lz <= 0 then
+            -- View-frustum cull in camera space. Rejects players outside the
+            -- FOV cone (and behind the camera) using only dot products, so the
+            -- relatively expensive WorldToViewportPoint is never called for
+            -- them.
+            local vz = dx * lookVec.X + dy * lookVec.Y + dz * lookVec.Z
+            if vz <= 0.25 then
+                hideAll(data); continue
+            end
+            local vx = dx * rightVec.X + dy * rightVec.Y + dz * rightVec.Z
+            local vy = dx * upVec.X    + dy * upVec.Y    + dz * upVec.Z
+            local vLimit = vz * vTan * 1.05
+            local hLimit = vLimit * aspect * 1.05
+            if vx < -hLimit or vx > hLimit or vy < -vLimit or vy > vLimit then
                 hideAll(data); continue
             end
 
-            local nearRange = distSq <= FAR_RENDER_LIMIT_SQ
-
+            -- Project the root to screen (every player, every frame -- no
+            -- throttling, no interpolation).
             local topRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y + TOP_OFF, rootPos.Z))
             if topRaw.Z <= 0 then
                 hideAll(data); continue
@@ -602,8 +659,7 @@ return function(Ctx)
 
             local topX, topY = topRaw.X, topRaw.Y
             local botX, botY = topX, topY
-            -- The bottom projection is only needed for close-range boxes and
-            -- for labels/tracers; skip it for distant name-only ESP.
+            local nearRange = distSq <= FAR_RENDER_LIMIT_SQ
             if nearRange or showDist or showWeapon or showTracers then
                 local botRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y - BOT_OFF, rootPos.Z))
                 if botRaw.Z <= 0 then
@@ -788,6 +844,9 @@ return function(Ctx)
         end
     end
 
-    ESP.RemoveESP = RemoveESP
-    ESP.UpdateESP = UpdateESP
+    ESP.RemoveESP       = RemoveESP
+    ESP.UpdateESP       = UpdateESP
+    ESP.PoolAcquire     = poolAcquire
+    ESP.PoolRelease     = poolRelease
+    ESP.clearDrawPool   = clearDrawPool
 end
