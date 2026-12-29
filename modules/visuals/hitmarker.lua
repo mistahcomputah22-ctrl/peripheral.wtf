@@ -17,6 +17,7 @@ return function(Ctx)
 
     local hitmarkerActive = true
     local hitmarkerConns = {}
+    local hmGeneration = 0
     local function trackConn(conn)
         if not hitmarkerActive then
             pcall(function() conn:Disconnect() end)
@@ -61,15 +62,23 @@ local function addShotLog(username, part, damage, distance, invalidated)
     end
 end
 
+local logHidden = false
+
 local function renderShotLog()
     if not globals.ShotLogEnabled then
-        for _, e in ipairs(shotLogEntries) do
-            if e.drawing then
-                pcall(function() e.drawing.Visible = false end)
+        -- One hide pass, then coast: no per-frame work while the log is off.
+        if not logHidden then
+            logHidden = true
+            for _, e in ipairs(shotLogEntries) do
+                if e.drawing then
+                    pcall(function() e.drawing.Visible = false end)
+                    e._vis = false
+                end
             end
         end
         return
     end
+    logHidden = false
 
     local now = os.clock()
     local y = 95 -- start below typical chat position
@@ -87,15 +96,28 @@ local function renderShotLog()
         end
     end
 
-    -- draw remaining entries
+    -- draw remaining entries; only write a property when its value changed
     for _, e in ipairs(shotLogEntries) do
         if not e.drawing then
             e.drawing = Visuals.makeText(14, 20)
+            e._text, e._posY, e._color, e._vis = nil, nil, nil, nil
         end
-        setrenderproperty(e.drawing, "Text", e.text)
-        setrenderproperty(e.drawing, "Position", V2(10, y))
-        setrenderproperty(e.drawing, "Color", e.color)
-        setrenderproperty(e.drawing, "Visible", true)
+        if e._text ~= e.text then
+            e._text = e.text
+            setrenderproperty(e.drawing, "Text", e.text)
+        end
+        if e._posY ~= y then
+            e._posY = y
+            setrenderproperty(e.drawing, "Position", V2(10, y))
+        end
+        if e._color ~= e.color then
+            e._color = e.color
+            setrenderproperty(e.drawing, "Color", e.color)
+        end
+        if not e._vis then
+            e._vis = true
+            setrenderproperty(e.drawing, "Visible", true)
+        end
         y = y + 18
     end
 end
@@ -146,7 +168,12 @@ local hitSound = Instance.new("Sound")
 
         if globals.Hitmarker.Sound then playHitSound() end
 
+        -- Generation token: a second hit inside Duration replaces the marker;
+        -- only the newest hit's hide timer may turn the lines off.
+        hmGeneration += 1
+        local gen = hmGeneration
         task.delay(globals.Hitmarker.Duration, function()
+            if hmGeneration ~= gen then return end
             for i = 1, 4 do
                 if State.hmLines[i] then
                     setrenderproperty(State.hmLines[i], "Visible", false)

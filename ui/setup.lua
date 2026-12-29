@@ -504,6 +504,19 @@ return function(Ctx)
         zombieHealthSlider = addSlider(MeleeSec, "ZombieHealthValue", "Zombie Health", 1, 500, 100, function(v)
             if Ctx.Melee and globals.ZombieHealth then Ctx.Melee.applyZombieHealth(true, v) end
         end)
+
+        local farmRangeSlider, farmIntervalSlider
+        addToggle(MeleeSec, "ZombieFarmEnabled", "Zombie Farm (Auto-Swing)", globals.ZombieFarm.Enabled, function(v)
+            if Ctx.Melee then
+                Ctx.Melee.applyZombieFarm(v, nil, (farmIntervalSlider and farmIntervalSlider.value) and (farmIntervalSlider.value / 100) or nil)
+            end
+        end)
+        farmRangeSlider = addSlider(MeleeSec, "ZombieFarmRange", "Farm Range", 4, 30, globals.ZombieFarm.Range, function(v)
+            if Ctx.Melee and globals.ZombieFarm.Enabled then Ctx.Melee.applyZombieFarm(true, v, nil) end
+        end)
+        farmIntervalSlider = addSlider(MeleeSec, "ZombieFarmInterval", "Swing Interval", 20, 200, 60, function(v)
+            if Ctx.Melee and globals.ZombieFarm.Enabled then Ctx.Melee.applyZombieFarm(true, nil, v / 100) end
+        end)
     end
 
     local function buildWorldTab(tab)
@@ -622,6 +635,16 @@ return function(Ctx)
         addToggle(MiscBox, "ZombieCircleEnabled", "Zombie Circle", globals.ZombieCircle.Enabled, function(v) globals.ZombieCircle.Enabled = v end)
         addSlider(MiscBox, "ZombieCircleRadius", "Circle Radius", 2, 50, globals.ZombieCircle.Radius, function(v) globals.ZombieCircle.Radius = v end)
         addSlider(MiscBox, "ZombieCircleSpeed", "Circle Speed", 10, 720, globals.ZombieCircle.Speed, function(v) globals.ZombieCircle.Speed = v end)
+
+        addToggle(MiscBox, "InfiniteJump", "Infinite Jump", globals.InfiniteJump, function(v)
+            if Misc.setInfiniteJump then Misc.setInfiniteJump(v) end
+        end)
+        addToggle(MiscBox, "NoFallDamage", "No Fall Damage", globals.NoFallDamage, function(v)
+            globals.NoFallDamage = v and true or false
+        end)
+        addToggle(MiscBox, "AntiAFK", "Anti-AFK", globals.AntiAFK, function(v)
+            if Misc.applyAntiAFK then Misc.applyAntiAFK(v) end
+        end)
 
         local streamerToggle, spoofBox, customFovToggle, customFovSlider
 

@@ -72,7 +72,7 @@ return function(Ctx)
         CurrentTargetPart      = nil,
         CurrentTargetScreenPos = nil,
         AimbotActive           = false,
-        Prediction             = { Players = {} },
+        -- (legacy State.Prediction table removed; see modules/combat/prediction.lua)
         PlayerClass            = nil,
         playerClass            = nil,
 
@@ -349,6 +349,12 @@ return function(Ctx)
         GlobalFlinchMod   = 1,
         PredictionEnabled = false,
         BulletDropEnabled = false,
+
+        -- Feature toggles (see modules: network.lua / misc.lua / melee.lua)
+        NoFallDamage      = false,
+        InfiniteJump      = false,
+        AntiAFK           = false,
+        ZombieFarm        = { Enabled = false, Range = 9, Interval = 0.6 },
     }
 
     Ctx.State   = State

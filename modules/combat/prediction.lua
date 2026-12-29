@@ -14,49 +14,10 @@ return function(Ctx)
     local Combat      = Ctx.Combat
     local ZERO        = V3(0, 0, 0)
 
-    function State.Prediction:setEnabled(enabled)
-        if State.Connections.predConn then
-            State.Connections.predConn:Disconnect()
-            State.Connections.predConn = nil
-        end
-        if not enabled then return end
-
-        State.Connections.predConn = RunService.Heartbeat:Connect(function(dt)
-            for obj, data in next, State.Prediction.Players do
-                local charFolder = Workspace:FindFirstChild("Characters")
-                local char = (charFolder and charFolder:FindFirstChild(obj.Name)) or obj.Character
-                if not char or not char.PrimaryPart then
-                    data.Velocity     = ZERO
-                    data.LastPosition = nil
-                    data.Position     = nil
-                    continue
-                end
-                local pos = char.PrimaryPart.Position
-                if not data.LastPosition then
-                    data.LastPosition = pos
-                    data.Position     = pos
-                    continue
-                end
-                if dt < 0.001 then continue end
-                data.Velocity     = (pos - data.LastPosition) / dt
-                data.LastPosition = pos
-                data.Position     = pos
-            end
-        end)
-    end
-
-    function State.Prediction:add(obj)
-        State.Prediction.Players[obj] = { Velocity = ZERO }
-    end
-
-    function State.Prediction:remove(obj)
-        State.Prediction.Players[obj] = nil
-    end
-
-    function State.Prediction:velocity(obj)
-        local d = State.Prediction.Players[obj]
-        return d and d.Velocity or ZERO
-    end
+    -- NOTE: the legacy State.Prediction add/remove/velocity/setEnabled system
+    -- used to live here but had no callers (the VelocityTracker below is the
+    -- real prediction feed) and was removed. Cleanup's
+    -- Ctx.Combat.cleanupPrediction call only disconnects the tracker conns.
 
     local charToPlayer = {}
     -- Per-character HRP cache so the heartbeat loop does not FindFirstChild
@@ -104,7 +65,6 @@ return function(Ctx)
     trackConn(Players.PlayerRemoving:Connect(function(p)
         clearPlayerChars(p, nil)
         State.VelocityTracker[p.UserId] = nil
-        State.Prediction:remove(p)
     end))
 
     local function cleanupPredictionTracking()

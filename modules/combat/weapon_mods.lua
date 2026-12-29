@@ -254,6 +254,12 @@ return function(Ctx)
     -- restore it. The class module is a singleton, so the hook survives
     -- respawns; only the flag toggles at runtime.
     -- ------------------------------------------------------------------
+    -- Luau functions can't carry fields; mark our wrapper here (weak keys) so
+    -- a re-install after a respawn flag reset - or a loader re-run without a
+    -- game restart - adopts the existing wrapper instead of stacking a second
+    -- one around it (which would also corrupt State.originalEquip).
+    local equipWrapperMarks = setmetatable({}, { __mode = "k" })
+
     local function installEquipAnywhereHook()
         if State.equipAnywhereHooked then return true end
 
@@ -262,13 +268,22 @@ return function(Ctx)
         end)
         if not ok or type(charClass) ~= "table" then return false end
 
-        local originalEquip = charClass.Equip
+        local existing = charClass.Equip
+        if type(existing) == "function" and equipWrapperMarks[existing] then
+            -- Already wrapped; keep the true original captured on first
+            -- install so restore still works.
+            State.equipAnywhereHooked = true
+            return true
+        end
+
+        local originalEquip = existing
         if type(originalEquip) ~= "function" then return false end
 
         State.originalEquip = originalEquip
 
+        local wrapper
         local okSet = pcall(function()
-            charClass.Equip = function(self, item, ...)
+            wrapper = function(self, item, ...)
                 if State.equipAnywhere and self and self.Sitting then
                     local wasSitting = self.Sitting
                     self.Sitting = false
@@ -281,9 +296,11 @@ return function(Ctx)
                 end
                 return originalEquip(self, item, ...)
             end
+            charClass.Equip = wrapper
         end)
 
         if okSet then
+            equipWrapperMarks[wrapper] = true
             State.equipAnywhereHooked = true
             print("[peripheral.wtf] Equip anywhere: hooked Characters.Equip")
         else

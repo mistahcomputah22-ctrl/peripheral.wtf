@@ -1,7 +1,7 @@
 --!optimize 2
 --!nocheck
 
--- AR2 Melee modifications: backshot and zombie health.
+-- AR2 Melee modifications: backshot, zombie health and zombie farm.
 --
 -- Backshot: intercepts the "Melee Hit Register" network packet and rewrites
 -- RayOrigin so the hit always registers from behind the target, making every
@@ -10,6 +10,10 @@
 -- Zombie health: pins zombie health to a configured value (default 100) by
 -- scanning Workspace.Zombies and continuously re-applying it every second so
 -- the game cannot reset it back down.
+--
+-- Zombie farm: auto-swings the equipped melee at the nearest zombie in
+-- range, yaw-facing it first (melee hit detection is a client-side
+-- BulletCastLight raycast, so facing matters).
 
 return function(Ctx)
     local Services    = Ctx.Services
@@ -65,36 +69,23 @@ return function(Ctx)
         end
     end
 
-    local function isZombieModel(d)
-        if not d or not d.Parent or not d:IsA("Model") then return false end
-        local ancestor = d
-        for i = 1, 8 do
-            if not ancestor.Parent then break end
-            ancestor = ancestor.Parent
-            if ancestor.Name == "Zombies" then
-                return true
-            end
-        end
-        return false
-    end
-
     local function pinAllZombies(value)
+        -- Zombies always live in Workspace.Zombies (AR2's own resource lookup
+        -- is "Workspace.Zombies"), so scanning that folder covers every case
+        -- without walking the entire map's descendants every tick.
         local zombies = Workspace:FindFirstChild("Zombies")
-        if zombies then
-            for _, z in ipairs(zombies:GetChildren()) do
-                if isZombieModel(z) then
-                    setZombieHealth(z, value)
-                end
+        if not zombies then return end
+        for _, z in ipairs(zombies:GetChildren()) do
+            if z:IsA("Model") then
+                setZombieHealth(z, value)
             end
         end
-        -- Also scan all descendants in case zombies are nested deeper
-        pcall(function()
-            for _, d in ipairs(Workspace:GetDescendants()) do
-                if isZombieModel(d) then
-                    setZombieHealth(d, value)
-                end
+        -- Also cover nested models inside the folder (e.g. grouped spawners).
+        for _, d in ipairs(zombies:GetDescendants()) do
+            if d:IsA("Model") then
+                setZombieHealth(d, value)
             end
-        end)
+        end
     end
 
     local function pinZombieHealth(enabled)
@@ -112,13 +103,34 @@ return function(Ctx)
 
         pinAllZombies(meleeState.zombieHealth)
 
-        meleeState.zombieConn = Workspace.DescendantAdded:Connect(function(d)
-            if isZombieModel(d) then
-                task.defer(function()
-                    setZombieHealth(d, meleeState.zombieHealth)
-                end)
-            end
-        end)
+        -- Watch for new zombies. Prefer a Zombies-folder listener (cheap,
+        -- pre-filtered); the workspace-wide listener only runs while the
+        -- folder does not exist yet, purely to bootstrap it.
+        if meleeState.zombieConn then
+            meleeState.zombieConn:Disconnect()
+            meleeState.zombieConn = nil
+        end
+        local zombies = Workspace:FindFirstChild("Zombies")
+        if zombies then
+            meleeState.zombieConn = zombies.DescendantAdded:Connect(function(d)
+                if d:IsA("Model") then
+                    task.defer(function()
+                        setZombieHealth(d, meleeState.zombieHealth)
+                    end)
+                end
+            end)
+        else
+            meleeState.zombieConn = Workspace.ChildAdded:Connect(function(child)
+                if child.Name == "Zombies" then
+                    task.defer(function()
+                        if meleeState.zombieConn then
+                            meleeState.zombieConn:Disconnect()
+                        end
+                        pinZombieHealth(true)
+                    end)
+                end
+            end)
+        end
 
         -- Continuous re-pin: the game resets zombie health, so re-apply once
         -- per second to keep it pinned at the target value.
@@ -192,6 +204,108 @@ return function(Ctx)
     end
 
     -- ------------------------------------------------------------------
+    -- Zombie farm: auto-swing the equipped melee at the nearest zombie.
+    -- AR2's melee hit detection is a client-side BulletCastLight raycast
+    -- (see modules/world/wallbang.lua), so each swing yaw-faces the target
+    -- first so the cast actually connects. Only swings while a non-firearm
+    -- is equipped (firearms carry FireConfig; melee items don't), so
+    -- leaving a gun equipped just does nothing instead of spraying ammo.
+    -- ------------------------------------------------------------------
+    local farmConn = nil
+    local nextSwingAt = 0
+
+    local function getPlayerClass()
+        local ok, pc = pcall(function()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
+        end)
+        if ok and pc then return pc end
+        return nil
+    end
+
+    local function useItemAction(state)
+        local pc = getPlayerClass()
+        if not pc or not pc.Character then return end
+        local actions = pc.Character.Actions
+        if actions and type(actions.UseItem) == "function" then
+            pcall(actions.UseItem, pc.Character, state)
+        end
+    end
+
+    local function equippedIsMelee()
+        local pc = getPlayerClass()
+        if not pc or not pc.Character then return false end
+        local ok, item = pcall(function() return pc.Character.EquippedItem end)
+        if not ok or type(item) ~= "table" then return false end
+        local ok2, inner = pcall(function() return item.__item or item end)
+        if not ok2 or type(inner) ~= "table" then return false end
+        return inner.FireConfig == nil
+    end
+
+    local function stopFarm()
+        if farmConn then
+            farmConn:Disconnect()
+            farmConn = nil
+        end
+        if meleeState.farmSwinging then
+            meleeState.farmSwinging = false
+            useItemAction("End")
+        end
+    end
+
+    local function startFarm()
+        if farmConn then return end
+        farmConn = RunService.Heartbeat:Connect(function()
+            if not globals.ZombieFarm.Enabled then return end
+
+            local now = tick()
+            if now < nextSwingAt then return end
+
+            local char = LocalPlayer.Character
+            local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+            local hum  = char and char:FindFirstChildOfClass("Humanoid")
+            if not hrp or not hum or hum.Health <= 0 or hum.SeatPart then return end
+            if not equippedIsMelee() then return end
+
+            local zombies = Workspace:FindFirstChild("Zombies")
+            if not zombies then return end
+
+            local pos   = hrp.Position
+            local range = globals.ZombieFarm.Range or 9
+            local best, bestDist = nil, range
+            for _, z in ipairs(zombies:GetChildren()) do
+                local root = z and z:FindFirstChild("HumanoidRootPart")
+                if root then
+                    local d = (root.Position - pos).Magnitude
+                    if d <= bestDist then
+                        bestDist = d
+                        best = root
+                    end
+                end
+            end
+            if not best then return end
+
+            -- Yaw-face the target so the melee raycast connects.
+            local target = best.Position
+            local flat = Vector3.new(target.X, pos.Y, target.Z)
+            if (flat - pos).Magnitude > 0.1 then
+                hrp.CFrame = CFrame.new(pos, flat)
+            end
+
+            -- Begin/End pulse, same cadence pattern as the semi-auto
+            -- triggerbot.
+            meleeState.farmSwinging = true
+            useItemAction("Begin")
+            nextSwingAt = now + math.max(0.2, globals.ZombieFarm.Interval or 0.6)
+            task.delay(0.08, function()
+                if meleeState.farmSwinging then
+                    meleeState.farmSwinging = false
+                    useItemAction("End")
+                end
+            end)
+        end)
+    end
+
+    -- ------------------------------------------------------------------
     -- Public API
     -- ------------------------------------------------------------------
     function Melee.applyBackshot(enabled)
@@ -205,9 +319,22 @@ return function(Ctx)
         globals.ZombieHealth = enabled and true or false
     end
 
+    function Melee.applyZombieFarm(enabled, range, interval)
+        if range then globals.ZombieFarm.Range = range end
+        if interval then globals.ZombieFarm.Interval = interval end
+        globals.ZombieFarm.Enabled = enabled and true or false
+        if enabled then
+            nextSwingAt = 0
+            startFarm()
+        else
+            stopFarm()
+        end
+    end
+
     function Melee.cleanup()
         hookMeleeSend(false)
         pinZombieHealth(false)
+        stopFarm()
     end
 
     -- Auto-enable from saved state

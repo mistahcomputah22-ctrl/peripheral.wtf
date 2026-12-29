@@ -111,11 +111,53 @@ return function(Ctx)
         end
     end
 
+    -- No Fall Damage: rewrite only the airborne states (Falling/Freefall/
+    -- Jumping) to the Climbing/Running pair ARS.RED uses for fly, and only
+    -- while actually airborne, so walking/seated/crouching reports and the
+    -- landing report itself go through untouched. Velocity reports are NOT
+    -- rewritten on this path - without fly, physics replication already
+    -- matches what the server sees.
+    local AIRBORNE_STATES = {
+        Falling  = true,
+        Freefall = true,
+        Jumping  = true,
+    }
+
+    local function spoofFallState(args, hum, hrp)
+        local velocity = hrp.AssemblyLinearVelocity
+        if math.abs(velocity.Y) <= 1 and hum.FloorMaterial ~= Enum.Material.Air then
+            return -- grounded; let the real state through
+        end
+        stateFlip = not stateFlip
+        local desired = stateFlip and "Climbing" or "Running"
+        for i = 1, #args do
+            local value = args[i]
+            if type(value) == "string" and AIRBORNE_STATES[value] then
+                args[i] = desired
+            end
+        end
+    end
+
     local function prepareStateReport(args)
         local hum, hrp = getFlyCharacter()
+        if not hum and globals.NoFallDamage then
+            local char = LocalPlayer.Character
+            if char and char.Parent then
+                local h = char:FindFirstChildOfClass("Humanoid")
+                local r = char:FindFirstChild("HumanoidRootPart")
+                if h and r and h.Health > 0 and not h.SeatPart then
+                    hum, hrp = h, r
+                end
+            end
+        end
         if not hum then return end
-        spoofStateReport(args, hum, hrp)
-        spoofReportVelocity(args, hrp)
+
+        if globals.Fly and globals.Fly.Enabled then
+            spoofStateReport(args, hum, hrp)
+            spoofReportVelocity(args, hrp)
+        else
+            spoofFallState(args, hum, hrp)
+        end
     end
 
     local function setReadonlySafe(obj, value)

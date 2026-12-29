@@ -6,6 +6,7 @@ return function(Ctx)
     local RunService  = Services.RunService
     local Workspace   = Services.Workspace
     local LocalPlayer = Services.LocalPlayer
+    local UserInputService = Services.UserInputService
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Reflection  = Ctx.Reflection
@@ -326,12 +327,54 @@ return function(Ctx)
     end
 
     if State.footstepsMuted == nil then State.footstepsMuted = false end
-    if State.Connections.charEquipResetConn then
-        State.Connections.charEquipResetConn:Disconnect()
-    end
-    State.Connections.charEquipResetConn = LocalPlayer.CharacterAdded:Connect(function()
-        State.equipAnywhereHooked = false
+    -- NOTE: no respawn reset of State.equipAnywhereHooked here. The hooked
+    -- Characters class table is a require-cache singleton that survives
+    -- respawns and loader re-runs; resetting the flag on CharacterAdded made
+    -- the retry in weapon_mods.lua stack a second wrapper over the first.
+
+    -- ------------------------------------------------------------------
+    -- Infinite jump: re-jump while airborne. Only triggers in Freefall so
+    -- native ground jumps and AR2's vault/climb states behave normally;
+    -- JumpRequest itself only fires on real jump input, so the idle cost
+    -- is one boolean check per press.
+    -- ------------------------------------------------------------------
+    UserInputService.JumpRequest:Connect(function()
+        if not globals.InfiniteJump then return end
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health > 0
+            and hum:GetState() == Enum.HumanoidStateType.Freefall then
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+        end
     end)
+
+    -- ------------------------------------------------------------------
+    -- Anti-AFK: answer Roblox's idle prompt so long farm sessions don't
+    -- get kicked. Idled fires while the client considers the user idle;
+    -- CaptureController + ClickButton2 resets the timer invisibly.
+    -- ------------------------------------------------------------------
+    local antiAFKConn = nil
+    local function applyAntiAFK(enabled)
+        if antiAFKConn then
+            antiAFKConn:Disconnect()
+            antiAFKConn = nil
+        end
+        if not enabled then return end
+        local ok, VirtualUser = pcall(function()
+            return (type(cloneref) == "function" and cloneref(game:GetService("VirtualUser")))
+                or game:GetService("VirtualUser")
+        end)
+        if not ok or not VirtualUser then
+            warn("[peripheral.wtf] Anti-AFK: VirtualUser unavailable")
+            return
+        end
+        antiAFKConn = LocalPlayer.Idled:Connect(function()
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end)
+    end
 
     Ctx.Misc = {
         resolvePlayerClass   = resolvePlayerClass,
@@ -343,5 +386,12 @@ return function(Ctx)
         applyCustomFOV       = applyCustomFOV,
         setNoFootsteps       = setNoFootsteps,
         sendKillSay          = sendKillSay,
+        applyAntiAFK         = function(enabled)
+            globals.AntiAFK = enabled and true or false
+            applyAntiAFK(enabled)
+        end,
+        setInfiniteJump      = function(enabled)
+            globals.InfiniteJump = enabled and true or false
+        end,
     }
 end

@@ -26,7 +26,7 @@ end
 -- then core/module files as loadstring() chunks, ui/setup.lua last.
 --
 
-local INLINE = {
+
     ["ui/library.lua"] = [=[
 -- Modified support for Krnl and others
 
@@ -68,10 +68,13 @@ library.round = function(num, bracket)
 end
 
 --From: https://devforum.roblox.com/t/how-to-create-a-simple-rainbow-effect-using-tweenService/221849/2
+-- 20 Hz is plenty for a hue cycle; an every-frame wait() here burned a
+-- fromHSV + tick per frame even with no chroma elements and the menu closed.
 local chromaColor
 spawn(function()
-    while library and wait() do
+    while library do
         chromaColor = Color3.fromHSV(tick() % 6 / 6, 1, 1)
+        task.wait(0.05)
     end
 end)
 
@@ -3074,7 +3077,7 @@ return function(Ctx)
         CurrentTargetPart      = nil,
         CurrentTargetScreenPos = nil,
         AimbotActive           = false,
-        Prediction             = { Players = {} },
+        -- (legacy State.Prediction table removed; see modules/combat/prediction.lua)
         PlayerClass            = nil,
         playerClass            = nil,
 
@@ -3351,6 +3354,12 @@ return function(Ctx)
         GlobalFlinchMod   = 1,
         PredictionEnabled = false,
         BulletDropEnabled = false,
+
+        -- Feature toggles (see modules: network.lua / misc.lua / melee.lua)
+        NoFallDamage      = false,
+        InfiniteJump      = false,
+        AntiAFK           = false,
+        ZombieFarm        = { Enabled = false, Range = 9, Interval = 0.6 },
     }
 
     Ctx.State   = State
@@ -3472,11 +3481,53 @@ return function(Ctx)
         end
     end
 
+    -- No Fall Damage: rewrite only the airborne states (Falling/Freefall/
+    -- Jumping) to the Climbing/Running pair ARS.RED uses for fly, and only
+    -- while actually airborne, so walking/seated/crouching reports and the
+    -- landing report itself go through untouched. Velocity reports are NOT
+    -- rewritten on this path - without fly, physics replication already
+    -- matches what the server sees.
+    local AIRBORNE_STATES = {
+        Falling  = true,
+        Freefall = true,
+        Jumping  = true,
+    }
+
+    local function spoofFallState(args, hum, hrp)
+        local velocity = hrp.AssemblyLinearVelocity
+        if math.abs(velocity.Y) <= 1 and hum.FloorMaterial ~= Enum.Material.Air then
+            return -- grounded; let the real state through
+        end
+        stateFlip = not stateFlip
+        local desired = stateFlip and "Climbing" or "Running"
+        for i = 1, #args do
+            local value = args[i]
+            if type(value) == "string" and AIRBORNE_STATES[value] then
+                args[i] = desired
+            end
+        end
+    end
+
     local function prepareStateReport(args)
         local hum, hrp = getFlyCharacter()
+        if not hum and globals.NoFallDamage then
+            local char = LocalPlayer.Character
+            if char and char.Parent then
+                local h = char:FindFirstChildOfClass("Humanoid")
+                local r = char:FindFirstChild("HumanoidRootPart")
+                if h and r and h.Health > 0 and not h.SeatPart then
+                    hum, hrp = h, r
+                end
+            end
+        end
         if not hum then return end
-        spoofStateReport(args, hum, hrp)
-        spoofReportVelocity(args, hrp)
+
+        if globals.Fly and globals.Fly.Enabled then
+            spoofStateReport(args, hum, hrp)
+            spoofReportVelocity(args, hrp)
+        else
+            spoofFallState(args, hum, hrp)
+        end
     end
 
     local function setReadonlySafe(obj, value)
@@ -4890,6 +4941,7 @@ return function(Ctx)
     local Players     = Services.Players
     local LocalPlayer = Services.LocalPlayer
     local V2          = Ctx.Math.V2
+    local RGB         = Ctx.Math.RGB
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Visuals     = Ctx.Visuals
@@ -4899,6 +4951,7 @@ return function(Ctx)
 
     local hitmarkerActive = true
     local hitmarkerConns = {}
+    local hmGeneration = 0
     local function trackConn(conn)
         if not hitmarkerActive then
             pcall(function() conn:Disconnect() end)
@@ -4943,15 +4996,23 @@ local function addShotLog(username, part, damage, distance, invalidated)
     end
 end
 
+local logHidden = false
+
 local function renderShotLog()
     if not globals.ShotLogEnabled then
-        for _, e in ipairs(shotLogEntries) do
-            if e.drawing then
-                pcall(function() e.drawing.Visible = false end)
+        -- One hide pass, then coast: no per-frame work while the log is off.
+        if not logHidden then
+            logHidden = true
+            for _, e in ipairs(shotLogEntries) do
+                if e.drawing then
+                    pcall(function() e.drawing.Visible = false end)
+                    e._vis = false
+                end
             end
         end
         return
     end
+    logHidden = false
 
     local now = os.clock()
     local y = 95 -- start below typical chat position
@@ -4969,15 +5030,28 @@ local function renderShotLog()
         end
     end
 
-    -- draw remaining entries
+    -- draw remaining entries; only write a property when its value changed
     for _, e in ipairs(shotLogEntries) do
         if not e.drawing then
             e.drawing = Visuals.makeText(14, 20)
+            e._text, e._posY, e._color, e._vis = nil, nil, nil, nil
         end
-        setrenderproperty(e.drawing, "Text", e.text)
-        setrenderproperty(e.drawing, "Position", V2(10, y))
-        setrenderproperty(e.drawing, "Color", e.color)
-        setrenderproperty(e.drawing, "Visible", true)
+        if e._text ~= e.text then
+            e._text = e.text
+            setrenderproperty(e.drawing, "Text", e.text)
+        end
+        if e._posY ~= y then
+            e._posY = y
+            setrenderproperty(e.drawing, "Position", V2(10, y))
+        end
+        if e._color ~= e.color then
+            e._color = e.color
+            setrenderproperty(e.drawing, "Color", e.color)
+        end
+        if not e._vis then
+            e._vis = true
+            setrenderproperty(e.drawing, "Visible", true)
+        end
         y = y + 18
     end
 end
@@ -5028,7 +5102,12 @@ local hitSound = Instance.new("Sound")
 
         if globals.Hitmarker.Sound then playHitSound() end
 
+        -- Generation token: a second hit inside Duration replaces the marker;
+        -- only the newest hit's hide timer may turn the lines off.
+        hmGeneration += 1
+        local gen = hmGeneration
         task.delay(globals.Hitmarker.Duration, function()
+            if hmGeneration ~= gen then return end
             for i = 1, 4 do
                 if State.hmLines[i] then
                     setrenderproperty(State.hmLines[i], "Visible", false)
@@ -5178,6 +5257,7 @@ return function(Ctx)
     local RunService  = Services.RunService
     local Workspace   = Services.Workspace
     local LocalPlayer = Services.LocalPlayer
+    local UserInputService = Services.UserInputService
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Reflection  = Ctx.Reflection
@@ -5498,12 +5578,54 @@ return function(Ctx)
     end
 
     if State.footstepsMuted == nil then State.footstepsMuted = false end
-    if State.Connections.charEquipResetConn then
-        State.Connections.charEquipResetConn:Disconnect()
-    end
-    State.Connections.charEquipResetConn = LocalPlayer.CharacterAdded:Connect(function()
-        State.equipAnywhereHooked = false
+    -- NOTE: no respawn reset of State.equipAnywhereHooked here. The hooked
+    -- Characters class table is a require-cache singleton that survives
+    -- respawns and loader re-runs; resetting the flag on CharacterAdded made
+    -- the retry in weapon_mods.lua stack a second wrapper over the first.
+
+    -- ------------------------------------------------------------------
+    -- Infinite jump: re-jump while airborne. Only triggers in Freefall so
+    -- native ground jumps and AR2's vault/climb states behave normally;
+    -- JumpRequest itself only fires on real jump input, so the idle cost
+    -- is one boolean check per press.
+    -- ------------------------------------------------------------------
+    UserInputService.JumpRequest:Connect(function()
+        if not globals.InfiniteJump then return end
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health > 0
+            and hum:GetState() == Enum.HumanoidStateType.Freefall then
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+        end
     end)
+
+    -- ------------------------------------------------------------------
+    -- Anti-AFK: answer Roblox's idle prompt so long farm sessions don't
+    -- get kicked. Idled fires while the client considers the user idle;
+    -- CaptureController + ClickButton2 resets the timer invisibly.
+    -- ------------------------------------------------------------------
+    local antiAFKConn = nil
+    local function applyAntiAFK(enabled)
+        if antiAFKConn then
+            antiAFKConn:Disconnect()
+            antiAFKConn = nil
+        end
+        if not enabled then return end
+        local ok, VirtualUser = pcall(function()
+            return (type(cloneref) == "function" and cloneref(game:GetService("VirtualUser")))
+                or game:GetService("VirtualUser")
+        end)
+        if not ok or not VirtualUser then
+            warn("[peripheral.wtf] Anti-AFK: VirtualUser unavailable")
+            return
+        end
+        antiAFKConn = LocalPlayer.Idled:Connect(function()
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end)
+    end
 
     Ctx.Misc = {
         resolvePlayerClass   = resolvePlayerClass,
@@ -5515,6 +5637,13 @@ return function(Ctx)
         applyCustomFOV       = applyCustomFOV,
         setNoFootsteps       = setNoFootsteps,
         sendKillSay          = sendKillSay,
+        applyAntiAFK         = function(enabled)
+            globals.AntiAFK = enabled and true or false
+            applyAntiAFK(enabled)
+        end,
+        setInfiniteJump      = function(enabled)
+            globals.InfiniteJump = enabled and true or false
+        end,
     }
 end
 
@@ -5713,6 +5842,10 @@ return function(Ctx)
     local heartbeatConn, anchorConn, renderConn
     local charAddedConn, charRemovingConn
     local nextOwnerCheck = 0
+    -- Last direction we fed Humanoid:Move(). Move() is persistent - if we stop
+    -- calling it, the Humanoid keeps walking in the old direction, so we must
+    -- explicitly re-send zero when the keys are released.
+    local lastMoveX, lastMoveZ = 0, 0
 
     local function getCharacter()
         local char = LocalPlayer.Character
@@ -5754,12 +5887,18 @@ return function(Ctx)
         local _, hum, hrp = getCharacter()
         if hrp and not (hum and hum.SeatPart) then
             -- Let physics carry momentum naturally; zeroing velocity causes a
-            -- hard stop that the server rolls back (rubberband).
-            pcall(function() hrp.AssemblyAngularVelocity = ZERO end)
+            -- hard stop that the server rolls back (rubberband). Only cancel
+            -- the persistent Humanoid move direction so we stop steering.
+            pcall(function()
+                hum:Move(ZERO, true)
+                hrp.AssemblyAngularVelocity = ZERO
+            end)
+            lastMoveX, lastMoveZ = 0, 0
         end
     end
 
     local function startWatchers(hrp)
+        lastMoveX, lastMoveZ = 0, 0
         -- Heartbeat: network ownership + anchored clearance only (cheap).
         heartbeatConn = RunService.Heartbeat:Connect(function()
             if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Parent then return end
@@ -5819,8 +5958,17 @@ return function(Ctx)
                 if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then vy = -1 end
 
                 -- Horizontal: Humanoid:Move() - the server expects this.
+                -- Send on every direction change INCLUDING back to zero;
+                -- Move() is persistent, so skipping the zero write means we
+                -- keep gliding in the last direction after releasing keys.
                 if hMag > 0 then
-                    activeHum:Move(V3(vx, 0, vz), true)
+                    if lastMoveX ~= vx or lastMoveZ ~= vz then
+                        activeHum:Move(V3(vx, 0, vz), true)
+                        lastMoveX, lastMoveZ = vx, vz
+                    end
+                elseif lastMoveX ~= 0 or lastMoveZ ~= 0 then
+                    activeHum:Move(ZERO, true)
+                    lastMoveX, lastMoveZ = 0, 0
                 end
 
                 -- Vertical: only write velocity when actively moving up/down,
@@ -7353,49 +7501,10 @@ return function(Ctx)
     local Combat      = Ctx.Combat
     local ZERO        = V3(0, 0, 0)
 
-    function State.Prediction:setEnabled(enabled)
-        if State.Connections.predConn then
-            State.Connections.predConn:Disconnect()
-            State.Connections.predConn = nil
-        end
-        if not enabled then return end
-
-        State.Connections.predConn = RunService.Heartbeat:Connect(function(dt)
-            for obj, data in next, State.Prediction.Players do
-                local charFolder = Workspace:FindFirstChild("Characters")
-                local char = (charFolder and charFolder:FindFirstChild(obj.Name)) or obj.Character
-                if not char or not char.PrimaryPart then
-                    data.Velocity     = ZERO
-                    data.LastPosition = nil
-                    data.Position     = nil
-                    continue
-                end
-                local pos = char.PrimaryPart.Position
-                if not data.LastPosition then
-                    data.LastPosition = pos
-                    data.Position     = pos
-                    continue
-                end
-                if dt < 0.001 then continue end
-                data.Velocity     = (pos - data.LastPosition) / dt
-                data.LastPosition = pos
-                data.Position     = pos
-            end
-        end)
-    end
-
-    function State.Prediction:add(obj)
-        State.Prediction.Players[obj] = { Velocity = ZERO }
-    end
-
-    function State.Prediction:remove(obj)
-        State.Prediction.Players[obj] = nil
-    end
-
-    function State.Prediction:velocity(obj)
-        local d = State.Prediction.Players[obj]
-        return d and d.Velocity or ZERO
-    end
+    -- NOTE: the legacy State.Prediction add/remove/velocity/setEnabled system
+    -- used to live here but had no callers (the VelocityTracker below is the
+    -- real prediction feed) and was removed. Cleanup's
+    -- Ctx.Combat.cleanupPrediction call only disconnects the tracker conns.
 
     local charToPlayer = {}
     -- Per-character HRP cache so the heartbeat loop does not FindFirstChild
@@ -7443,7 +7552,6 @@ return function(Ctx)
     trackConn(Players.PlayerRemoving:Connect(function(p)
         clearPlayerChars(p, nil)
         State.VelocityTracker[p.UserId] = nil
-        State.Prediction:remove(p)
     end))
 
     local function cleanupPredictionTracking()
@@ -8392,6 +8500,91 @@ return function(Ctx)
         end
     end
 
+    -- ------------------------------------------------------------------
+    -- Equip anywhere: bypass the "can't be used while seated" vehicle gate
+    -- in Classes.Characters:Equip. The only seated check in the whole game
+    -- is `if self.Sitting and not equippedItem.CanEquipInVehicles` inside
+    -- Class:Equip, and every equip path (hotbar keys, inventory UI, item
+    -- initializers) funnels through it. We wrap the class method and briefly
+    -- clear self.Sitting around the original call so the check passes, then
+    -- restore it. The class module is a singleton, so the hook survives
+    -- respawns; only the flag toggles at runtime.
+    -- ------------------------------------------------------------------
+    -- Luau functions can't carry fields; mark our wrapper here (weak keys) so
+    -- a re-install after a respawn flag reset - or a loader re-run without a
+    -- game restart - adopts the existing wrapper instead of stacking a second
+    -- one around it (which would also corrupt State.originalEquip).
+    local equipWrapperMarks = setmetatable({}, { __mode = "k" })
+
+    local function installEquipAnywhereHook()
+        if State.equipAnywhereHooked then return true end
+
+        local ok, charClass = pcall(function()
+            return require(ReplicatedStorage.Client.Classes.Characters)
+        end)
+        if not ok or type(charClass) ~= "table" then return false end
+
+        local existing = charClass.Equip
+        if type(existing) == "function" and equipWrapperMarks[existing] then
+            -- Already wrapped; keep the true original captured on first
+            -- install so restore still works.
+            State.equipAnywhereHooked = true
+            return true
+        end
+
+        local originalEquip = existing
+        if type(originalEquip) ~= "function" then return false end
+
+        State.originalEquip = originalEquip
+
+        local wrapper
+        local okSet = pcall(function()
+            wrapper = function(self, item, ...)
+                if State.equipAnywhere and self and self.Sitting then
+                    local wasSitting = self.Sitting
+                    self.Sitting = false
+                    local okCall, result = pcall(originalEquip, self, item, ...)
+                    self.Sitting = wasSitting
+                    if okCall then
+                        return result
+                    end
+                    error(result, 2)
+                end
+                return originalEquip(self, item, ...)
+            end
+            charClass.Equip = wrapper
+        end)
+
+        if okSet then
+            equipWrapperMarks[wrapper] = true
+            State.equipAnywhereHooked = true
+            print("[peripheral.wtf] Equip anywhere: hooked Characters.Equip")
+        else
+            warn("[peripheral.wtf] Equip anywhere: failed to hook Characters.Equip")
+        end
+        return okSet
+    end
+
+    local function applyEquipAnywhere(enabled)
+        State.equipAnywhere = enabled and true or false
+        if enabled and not State.equipAnywhereHooked then
+            installEquipAnywhereHook()
+        end
+    end
+
+    local function restoreEquipAnywhere()
+        State.equipAnywhere = false
+        if State.equipAnywhereHooked and type(State.originalEquip) == "function" then
+            local ok = pcall(function()
+                require(ReplicatedStorage.Client.Classes.Characters).Equip = State.originalEquip
+            end)
+            if ok then
+                State.equipAnywhereHooked = false
+                State.originalEquip = nil
+            end
+        end
+    end
+
     local noSpreadWrapper
     local noSpreadOriginal
 
@@ -8526,12 +8719,14 @@ return function(Ctx)
     hookReload()
     hookReloadOnEquip()
     hookFireModeOnEquip()
+    installEquipAnywhereHook()
 
     State.Connections.weaponCharConn = LocalPlayer.CharacterAdded:Connect(function()
         task.wait(1)
         hookReload()
         hookReloadOnEquip()
         hookFireModeOnEquip()
+        if not State.equipAnywhereHooked then installEquipAnywhereHook() end
         if State.allFireModes and type(applyAllFireModes) == "function" then applyAllFireModes(true) end
     end)
 
@@ -8539,6 +8734,8 @@ return function(Ctx)
     Combat.applyAllFireModes  = applyAllFireModes
     Combat.applyNoSpread      = applyNoSpread
     Combat.applyNoMuzzleFlash = applyNoMuzzleFlash
+    Combat.applyEquipAnywhere = applyEquipAnywhere
+    Combat.restoreEquipAnywhere = restoreEquipAnywhere
 end
 
 ]=],
@@ -8546,20 +8743,26 @@ end
 --!optimize 2
 --!nocheck
 
--- AR2 Melee modifications: backshot and zombie health.
+-- AR2 Melee modifications: backshot, zombie health and zombie farm.
 --
 -- Backshot: intercepts the "Melee Hit Register" network packet and rewrites
 -- RayOrigin so the hit always registers from behind the target, making every
 -- melee swing count as a backstab.
 --
--- Zombie health: pins zombie health to a configured value by scanning
--- Workspace.Zombies and setting health-bearing attributes/values.
+-- Zombie health: pins zombie health to a configured value (default 100) by
+-- scanning Workspace.Zombies and continuously re-applying it every second so
+-- the game cannot reset it back down.
+--
+-- Zombie farm: auto-swings the equipped melee at the nearest zombie in
+-- range, yaw-facing it first (melee hit detection is a client-side
+-- BulletCastLight raycast, so facing matters).
 
 return function(Ctx)
     local Services    = Ctx.Services
     local Workspace   = Services.Workspace
     local LocalPlayer = Services.LocalPlayer
     local ReplicatedStorage = Services.ReplicatedStorage
+    local RunService  = Services.RunService
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Network     = Ctx.Network
@@ -8571,6 +8774,7 @@ return function(Ctx)
         sendOriginal   = nil,
         sendHooked     = false,
         zombieConn     = nil,
+        zombiePinConn  = nil,
         zombieHealth   = 100,
     }
 
@@ -8607,17 +8811,23 @@ return function(Ctx)
         end
     end
 
-    local function isZombieModel(d)
-        if not d or not d.Parent or not d:IsA("Model") then return false end
-        local ancestor = d
-        for i = 1, 6 do
-            if not ancestor.Parent then break end
-            ancestor = ancestor.Parent
-            if ancestor.Name == "Zombies" then
-                return true
+    local function pinAllZombies(value)
+        -- Zombies always live in Workspace.Zombies (AR2's own resource lookup
+        -- is "Workspace.Zombies"), so scanning that folder covers every case
+        -- without walking the entire map's descendants every tick.
+        local zombies = Workspace:FindFirstChild("Zombies")
+        if not zombies then return end
+        for _, z in ipairs(zombies:GetChildren()) do
+            if z:IsA("Model") then
+                setZombieHealth(z, value)
             end
         end
-        return false
+        -- Also cover nested models inside the folder (e.g. grouped spawners).
+        for _, d in ipairs(zombies:GetDescendants()) do
+            if d:IsA("Model") then
+                setZombieHealth(d, value)
+            end
+        end
     end
 
     local function pinZombieHealth(enabled)
@@ -8626,21 +8836,52 @@ return function(Ctx)
                 meleeState.zombieConn:Disconnect()
                 meleeState.zombieConn = nil
             end
+            if meleeState.zombiePinConn then
+                meleeState.zombiePinConn:Disconnect()
+                meleeState.zombiePinConn = nil
+            end
             return
         end
 
+        pinAllZombies(meleeState.zombieHealth)
+
+        -- Watch for new zombies. Prefer a Zombies-folder listener (cheap,
+        -- pre-filtered); the workspace-wide listener only runs while the
+        -- folder does not exist yet, purely to bootstrap it.
+        if meleeState.zombieConn then
+            meleeState.zombieConn:Disconnect()
+            meleeState.zombieConn = nil
+        end
         local zombies = Workspace:FindFirstChild("Zombies")
         if zombies then
-            for _, z in ipairs(zombies:GetChildren()) do
-                setZombieHealth(z, meleeState.zombieHealth)
-            end
+            meleeState.zombieConn = zombies.DescendantAdded:Connect(function(d)
+                if d:IsA("Model") then
+                    task.defer(function()
+                        setZombieHealth(d, meleeState.zombieHealth)
+                    end)
+                end
+            end)
+        else
+            meleeState.zombieConn = Workspace.ChildAdded:Connect(function(child)
+                if child.Name == "Zombies" then
+                    task.defer(function()
+                        if meleeState.zombieConn then
+                            meleeState.zombieConn:Disconnect()
+                        end
+                        pinZombieHealth(true)
+                    end)
+                end
+            end)
         end
 
-        meleeState.zombieConn = Workspace.DescendantAdded:Connect(function(d)
-            if isZombieModel(d) then
-                task.defer(function()
-                    setZombieHealth(d, meleeState.zombieHealth)
-                end)
+        -- Continuous re-pin: the game resets zombie health, so re-apply once
+        -- per second to keep it pinned at the target value.
+        local lastPin = 0
+        meleeState.zombiePinConn = RunService.Heartbeat:Connect(function()
+            local now = tick()
+            if now - lastPin >= 1 then
+                lastPin = now
+                pinAllZombies(meleeState.zombieHealth)
             end
         end)
     end
@@ -8665,12 +8906,16 @@ return function(Ctx)
         if meleeState.sendHooked then return end
 
         local ok, origSend = pcall(function() return Network.Send end)
-        if not ok or type(origSend) ~= "function" then return end
+        if not ok or type(origSend) ~= "function" then
+            warn("[peripheral.wtf] Melee backshot: Network.Send is not a function")
+            return
+        end
 
         meleeState.sendOriginal = origSend
 
         local function wrappedSend(self, name, ...)
-            if name == "Melee Hit Register" then
+            local lname = type(name) == "string" and name:lower() or ""
+            if lname:find("melee") and lname:find("hit") then
                 local args = { ... }
                 -- Packet shape: WeaponId, AttackId, RayOrigin, RayDirection, Position
                 if #args >= 5 then
@@ -8685,7 +8930,6 @@ return function(Ctx)
                         end
                     end
                 end
-                return origSend(self, name, unpack(args))
             end
             return origSend(self, name, ...)
         end
@@ -8695,7 +8939,112 @@ return function(Ctx)
         end)
         if okSet then
             meleeState.sendHooked = true
+            print("[peripheral.wtf] Melee backshot: hooked Network.Send")
+        else
+            warn("[peripheral.wtf] Melee backshot: failed to hook Network.Send")
         end
+    end
+
+    -- ------------------------------------------------------------------
+    -- Zombie farm: auto-swing the equipped melee at the nearest zombie.
+    -- AR2's melee hit detection is a client-side BulletCastLight raycast
+    -- (see modules/world/wallbang.lua), so each swing yaw-faces the target
+    -- first so the cast actually connects. Only swings while a non-firearm
+    -- is equipped (firearms carry FireConfig; melee items don't), so
+    -- leaving a gun equipped just does nothing instead of spraying ammo.
+    -- ------------------------------------------------------------------
+    local farmConn = nil
+    local nextSwingAt = 0
+
+    local function getPlayerClass()
+        local ok, pc = pcall(function()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
+        end)
+        if ok and pc then return pc end
+        return nil
+    end
+
+    local function useItemAction(state)
+        local pc = getPlayerClass()
+        if not pc or not pc.Character then return end
+        local actions = pc.Character.Actions
+        if actions and type(actions.UseItem) == "function" then
+            pcall(actions.UseItem, pc.Character, state)
+        end
+    end
+
+    local function equippedIsMelee()
+        local pc = getPlayerClass()
+        if not pc or not pc.Character then return false end
+        local ok, item = pcall(function() return pc.Character.EquippedItem end)
+        if not ok or type(item) ~= "table" then return false end
+        local ok2, inner = pcall(function() return item.__item or item end)
+        if not ok2 or type(inner) ~= "table" then return false end
+        return inner.FireConfig == nil
+    end
+
+    local function stopFarm()
+        if farmConn then
+            farmConn:Disconnect()
+            farmConn = nil
+        end
+        if meleeState.farmSwinging then
+            meleeState.farmSwinging = false
+            useItemAction("End")
+        end
+    end
+
+    local function startFarm()
+        if farmConn then return end
+        farmConn = RunService.Heartbeat:Connect(function()
+            if not globals.ZombieFarm.Enabled then return end
+
+            local now = tick()
+            if now < nextSwingAt then return end
+
+            local char = LocalPlayer.Character
+            local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+            local hum  = char and char:FindFirstChildOfClass("Humanoid")
+            if not hrp or not hum or hum.Health <= 0 or hum.SeatPart then return end
+            if not equippedIsMelee() then return end
+
+            local zombies = Workspace:FindFirstChild("Zombies")
+            if not zombies then return end
+
+            local pos   = hrp.Position
+            local range = globals.ZombieFarm.Range or 9
+            local best, bestDist = nil, range
+            for _, z in ipairs(zombies:GetChildren()) do
+                local root = z and z:FindFirstChild("HumanoidRootPart")
+                if root then
+                    local d = (root.Position - pos).Magnitude
+                    if d <= bestDist then
+                        bestDist = d
+                        best = root
+                    end
+                end
+            end
+            if not best then return end
+
+            -- Yaw-face the target so the melee raycast connects.
+            local target = best.Position
+            local flat = Vector3.new(target.X, pos.Y, target.Z)
+            if (flat - pos).Magnitude > 0.1 then
+                hrp.CFrame = CFrame.new(pos, flat)
+            end
+
+            -- Begin/End pulse, same cadence pattern as the semi-auto
+            -- triggerbot.
+            meleeState.farmSwinging = true
+            useItemAction("Begin")
+            nextSwingAt = now + math.max(0.2, globals.ZombieFarm.Interval or 0.6)
+            task.delay(0.08, function()
+                if meleeState.farmSwinging then
+                    meleeState.farmSwinging = false
+                    useItemAction("End")
+                end
+            end)
+        end)
     end
 
     -- ------------------------------------------------------------------
@@ -8712,9 +9061,22 @@ return function(Ctx)
         globals.ZombieHealth = enabled and true or false
     end
 
+    function Melee.applyZombieFarm(enabled, range, interval)
+        if range then globals.ZombieFarm.Range = range end
+        if interval then globals.ZombieFarm.Interval = interval end
+        globals.ZombieFarm.Enabled = enabled and true or false
+        if enabled then
+            nextSwingAt = 0
+            startFarm()
+        else
+            stopFarm()
+        end
+    end
+
     function Melee.cleanup()
         hookMeleeSend(false)
         pinZombieHealth(false)
+        stopFarm()
     end
 
     -- Auto-enable from saved state
@@ -10787,6 +11149,9 @@ return function(Ctx)
             State.instantReloadEnabled = v
             if v and not State.reloadHooked then Combat.hookReload() end
         end)
+        addToggle(WepMods, "EquipAnywhere", "Equip in Vehicle", State.equipAnywhere, function(v)
+            if Combat.applyEquipAnywhere then Combat.applyEquipAnywhere(v) end
+        end)
 
         local MeleeSec = col2:AddSection("Melee")
         addToggle(MeleeSec, "MeleeBackshot", "Melee Backshot", globals.MeleeBackshot, function(v)
@@ -10797,6 +11162,19 @@ return function(Ctx)
         end)
         zombieHealthSlider = addSlider(MeleeSec, "ZombieHealthValue", "Zombie Health", 1, 500, 100, function(v)
             if Ctx.Melee and globals.ZombieHealth then Ctx.Melee.applyZombieHealth(true, v) end
+        end)
+
+        local farmRangeSlider, farmIntervalSlider
+        addToggle(MeleeSec, "ZombieFarmEnabled", "Zombie Farm (Auto-Swing)", globals.ZombieFarm.Enabled, function(v)
+            if Ctx.Melee then
+                Ctx.Melee.applyZombieFarm(v, nil, (farmIntervalSlider and farmIntervalSlider.value) and (farmIntervalSlider.value / 100) or nil)
+            end
+        end)
+        farmRangeSlider = addSlider(MeleeSec, "ZombieFarmRange", "Farm Range", 4, 30, globals.ZombieFarm.Range, function(v)
+            if Ctx.Melee and globals.ZombieFarm.Enabled then Ctx.Melee.applyZombieFarm(true, v, nil) end
+        end)
+        farmIntervalSlider = addSlider(MeleeSec, "ZombieFarmInterval", "Swing Interval", 20, 200, 60, function(v)
+            if Ctx.Melee and globals.ZombieFarm.Enabled then Ctx.Melee.applyZombieFarm(true, nil, v / 100) end
         end)
     end
 
@@ -10916,6 +11294,16 @@ return function(Ctx)
         addToggle(MiscBox, "ZombieCircleEnabled", "Zombie Circle", globals.ZombieCircle.Enabled, function(v) globals.ZombieCircle.Enabled = v end)
         addSlider(MiscBox, "ZombieCircleRadius", "Circle Radius", 2, 50, globals.ZombieCircle.Radius, function(v) globals.ZombieCircle.Radius = v end)
         addSlider(MiscBox, "ZombieCircleSpeed", "Circle Speed", 10, 720, globals.ZombieCircle.Speed, function(v) globals.ZombieCircle.Speed = v end)
+
+        addToggle(MiscBox, "InfiniteJump", "Infinite Jump", globals.InfiniteJump, function(v)
+            if Misc.setInfiniteJump then Misc.setInfiniteJump(v) end
+        end)
+        addToggle(MiscBox, "NoFallDamage", "No Fall Damage", globals.NoFallDamage, function(v)
+            globals.NoFallDamage = v and true or false
+        end)
+        addToggle(MiscBox, "AntiAFK", "Anti-AFK", globals.AntiAFK, function(v)
+            if Misc.applyAntiAFK then Misc.applyAntiAFK(v) end
+        end)
 
         local streamerToggle, spoofBox, customFovToggle, customFovSlider
 
@@ -11059,7 +11447,6 @@ end
 
 ]=],
 }
-
 local function loadInline(name)
     local source = INLINE[name]
     if type(source) ~= "string" then
@@ -11278,9 +11665,7 @@ local function Cleanup()
     if Ctx.ESP and Ctx.ESP.cleanupWorldESP then pcall(Ctx.ESP.cleanupWorldESP) end
     if type(Ctx.NetworkRestore) == "function" then pcall(Ctx.NetworkRestore) end
 
-    State.Prediction:setEnabled(false)
     if Ctx.Combat.cleanupPrediction then pcall(Ctx.Combat.cleanupPrediction) end
-    table.clear(State.Prediction.Players)
 
     if State.WatermarkGui then
         pcall(function() State.WatermarkGui:Destroy() end)
@@ -11393,6 +11778,7 @@ local function Cleanup()
     if Ctx.Combat.restoreEquipAnywhere then pcall(Ctx.Combat.restoreEquipAnywhere) end
     Ctx.Misc.setNoFootsteps(false)
     Ctx.Misc.applyNoSprintPenalty(false)
+    if Ctx.Misc.applyAntiAFK then pcall(Ctx.Misc.applyAntiAFK, false) end
     if Ctx.Perks and Ctx.Perks.cleanup then pcall(Ctx.Perks.cleanup) end
     if Ctx.Melee and Ctx.Melee.cleanup then pcall(Ctx.Melee.cleanup) end
     if Ctx.Misc.applyCustomFOV then pcall(Ctx.Misc.applyCustomFOV, false) end

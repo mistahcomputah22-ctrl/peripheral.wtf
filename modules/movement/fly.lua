@@ -36,6 +36,10 @@ return function(Ctx)
     local heartbeatConn, anchorConn, renderConn
     local charAddedConn, charRemovingConn
     local nextOwnerCheck = 0
+    -- Last direction we fed Humanoid:Move(). Move() is persistent - if we stop
+    -- calling it, the Humanoid keeps walking in the old direction, so we must
+    -- explicitly re-send zero when the keys are released.
+    local lastMoveX, lastMoveZ = 0, 0
 
     local function getCharacter()
         local char = LocalPlayer.Character
@@ -77,12 +81,18 @@ return function(Ctx)
         local _, hum, hrp = getCharacter()
         if hrp and not (hum and hum.SeatPart) then
             -- Let physics carry momentum naturally; zeroing velocity causes a
-            -- hard stop that the server rolls back (rubberband).
-            pcall(function() hrp.AssemblyAngularVelocity = ZERO end)
+            -- hard stop that the server rolls back (rubberband). Only cancel
+            -- the persistent Humanoid move direction so we stop steering.
+            pcall(function()
+                hum:Move(ZERO, true)
+                hrp.AssemblyAngularVelocity = ZERO
+            end)
+            lastMoveX, lastMoveZ = 0, 0
         end
     end
 
     local function startWatchers(hrp)
+        lastMoveX, lastMoveZ = 0, 0
         -- Heartbeat: network ownership + anchored clearance only (cheap).
         heartbeatConn = RunService.Heartbeat:Connect(function()
             if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Parent then return end
@@ -142,8 +152,17 @@ return function(Ctx)
                 if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then vy = -1 end
 
                 -- Horizontal: Humanoid:Move() - the server expects this.
+                -- Send on every direction change INCLUDING back to zero;
+                -- Move() is persistent, so skipping the zero write means we
+                -- keep gliding in the last direction after releasing keys.
                 if hMag > 0 then
-                    activeHum:Move(V3(vx, 0, vz), true)
+                    if lastMoveX ~= vx or lastMoveZ ~= vz then
+                        activeHum:Move(V3(vx, 0, vz), true)
+                        lastMoveX, lastMoveZ = vx, vz
+                    end
+                elseif lastMoveX ~= 0 or lastMoveZ ~= 0 then
+                    activeHum:Move(ZERO, true)
+                    lastMoveX, lastMoveZ = 0, 0
                 end
 
                 -- Vertical: only write velocity when actively moving up/down,

@@ -38,10 +38,13 @@ library.round = function(num, bracket)
 end
 
 --From: https://devforum.roblox.com/t/how-to-create-a-simple-rainbow-effect-using-tweenService/221849/2
+-- 20 Hz is plenty for a hue cycle; an every-frame wait() here burned a
+-- fromHSV + tick per frame even with no chroma elements and the menu closed.
 local chromaColor
 spawn(function()
-    while library and wait() do
+    while library do
         chromaColor = Color3.fromHSV(tick() % 6 / 6, 1, 1)
+        task.wait(0.05)
     end
 end)
 
