@@ -58,7 +58,6 @@ local function import(relPath)
             local ok, res = pcall(readfile, path)
             if ok and type(res) == "string" then
                 content = res
-                fullPath = path
                 break
             end
             readErr = tostring(res)
