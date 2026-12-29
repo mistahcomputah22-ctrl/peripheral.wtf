@@ -104,11 +104,15 @@ return function(Ctx)
             State.reloadEquipConn = char.EquipmentChanged:Connect(onEquip)
         end
 
-        local equippedFolder = char:FindFirstChild("Equipped")
-        if equippedFolder then
-            State.reloadChildConn = equippedFolder.ChildAdded:Connect(function()
-                task.defer(onEquip)
-            end)
+        -- FindFirstChild only works on Roblox Instances; char may be a table
+        -- wrapper from filtergc when the character class hasn't loaded yet.
+        if typeof(char) == "Instance" then
+            local equippedFolder = char:FindFirstChild("Equipped")
+            if equippedFolder then
+                State.reloadChildConn = equippedFolder.ChildAdded:Connect(function()
+                    task.defer(onEquip)
+                end)
+            end
         end
     end
 
@@ -222,11 +226,13 @@ return function(Ctx)
             State.fireModeEquipConn = char.EquipmentChanged:Connect(onEquip)
         end
 
-        local equippedFolder = char:FindFirstChild("Equipped")
-        if equippedFolder then
-            State.fireModeChildConn = equippedFolder.ChildAdded:Connect(function()
-                task.defer(onEquip)
-            end)
+        if typeof(char) == "Instance" then
+            local equippedFolder = char:FindFirstChild("Equipped")
+            if equippedFolder then
+                State.fireModeChildConn = equippedFolder.ChildAdded:Connect(function()
+                    task.defer(onEquip)
+                end)
+            end
         end
     end
 
