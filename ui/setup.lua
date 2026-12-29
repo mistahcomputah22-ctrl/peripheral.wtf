@@ -490,6 +490,17 @@ return function(Ctx)
             State.instantReloadEnabled = v
             if v and not State.reloadHooked then Combat.hookReload() end
         end)
+
+        local MeleeSec = col2:AddSection("Melee")
+        addToggle(MeleeSec, "MeleeBackshot", "Melee Backshot", globals.MeleeBackshot, function(v)
+            if Ctx.Melee then Ctx.Melee.applyBackshot(v) end
+        end)
+        addToggle(MeleeSec, "ZombieHealth", "Zombie Health", globals.ZombieHealth, function(v)
+            if Ctx.Melee then Ctx.Melee.applyZombieHealth(v, (zombieHealthSlider and zombieHealthSlider.value) or 100) end
+        end)
+        zombieHealthSlider = addSlider(MeleeSec, "ZombieHealthValue", "Zombie Health", 1, 500, 100, function(v)
+            if Ctx.Melee and globals.ZombieHealth then Ctx.Melee.applyZombieHealth(true, v) end
+        end)
     end
 
     local function buildWorldTab(tab)

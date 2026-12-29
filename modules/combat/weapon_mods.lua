@@ -90,14 +90,18 @@ return function(Ctx)
 
         local function onEquip()
             task.wait(0.1)
-            hookReload()
-            local inner = getEquippedInner()
-            if inner and inner.Name then
-                State.bulletSpeed, Constants.projectile_grav = getWeaponPhysics(inner.Name)
-            end
-            if State.allFireModesPending then
-                applyAllFireModes(true)
-            end
+            pcall(function()
+                hookReload()
+                local inner = getEquippedInner()
+                if inner and inner.Name and type(getWeaponPhysics) == "function" then
+                    State.bulletSpeed, Constants.projectile_grav = getWeaponPhysics(inner.Name)
+                end
+                if State.allFireModesPending then
+                    if type(applyAllFireModes) == "function" then
+                        applyAllFireModes(true)
+                    end
+                end
+            end)
         end
 
         if char.EquipmentChanged and type(char.EquipmentChanged.Connect) == "function" then
@@ -219,7 +223,11 @@ return function(Ctx)
         local char = pc.Character
         local function onEquip()
             task.wait(0.1)
-            if State.allFireModes then applyAllFireModes(true) end
+            if State.allFireModes then
+                if type(applyAllFireModes) == "function" then
+                    applyAllFireModes(true)
+                end
+            end
         end
 
         if char.EquipmentChanged and type(char.EquipmentChanged.Connect) == "function" then
@@ -376,7 +384,7 @@ return function(Ctx)
         hookReload()
         hookReloadOnEquip()
         hookFireModeOnEquip()
-        if State.allFireModes then applyAllFireModes(true) end
+        if State.allFireModes and type(applyAllFireModes) == "function" then applyAllFireModes(true) end
     end)
 
     Combat.hookReload         = hookReload

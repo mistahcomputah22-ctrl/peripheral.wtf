@@ -105,6 +105,7 @@ local hitSound = Instance.new("Sound")
     hitSound.Parent  = workspace
 
     local function playHitSound()
+        if not hitSound then return end
         hitSound.Volume = State.hitSoundVolume
         hitSound:Play()
     end
@@ -160,23 +161,36 @@ local hitSound = Instance.new("Sound")
     local localHitConn = nil
 
     local function getBulletsModule()
-        local ok, Framework = pcall(function()
+        -- Try the direct library path first (works in AR2), then fall back to
+        -- the Framework require path used by other modules.
+        local ok, Bullets = pcall(function()
+            return require(game:GetService("ReplicatedStorage").Client.Libraries.Bullets)
+        end)
+        if ok and type(Bullets) == "table" then return Bullets end
+
+        local ok2, Framework = pcall(function()
             return require(game:GetService("ReplicatedFirst").Framework)
         end)
-        if not ok or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
+        if not ok2 or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
             return nil
         end
-        local ok2, Bullets = pcall(function()
+        local ok3, Bullets2 = pcall(function()
             return Framework.require("Libraries", "Bullets")
         end)
-        if not ok2 or type(Bullets) ~= "table" then return nil end
-        return Bullets
+        if not ok3 or type(Bullets2) ~= "table" then return nil end
+        return Bullets2
     end
 
     local function connectLocalHit()
         if localHitConn then return end
         local Bullets = getBulletsModule()
         if not Bullets or not Bullets.LocalHit then return end
+
+        -- LocalHit is a custom signal; enable it so hits aren't dropped.
+        local LH = Bullets.LocalHit
+        if type(LH.Enable) == "function" then
+            pcall(function() LH:Enable() end)
+        end
 
         local function onLocalHit(hitPart, weaponConfig, damageArg, position)
             if not hitmarkerActive or not globals.Hitmarker.Enabled then return end
@@ -190,11 +204,8 @@ local hitSound = Instance.new("Sound")
             local lpChar = LocalPlayer.Character
             if charModel == lpChar then return end
 
-            -- Verify it's actually a player character (has Humanoid)
-            local hum = charModel:FindFirstChildOfClass("Humanoid")
-            if not hum then return end
-
-            -- Build shot log entry
+            -- Build shot log entry. Humanoid is not required -- AR2 health never
+            -- syncs client-side anyway, so we can't do real kill detection.
             local username = Players:GetPlayerFromCharacter(charModel)
             username = username and username.Name or charModel.Name
             local partName = hitPart.Name
@@ -219,7 +230,12 @@ local hitSound = Instance.new("Sound")
             fireHitmarker(false)
         end
 
-        localHitConn = Bullets.LocalHit:Connect(onLocalHit)
+        local okConn = pcall(function()
+            localHitConn = LH:Connect(onLocalHit)
+        end)
+        if not okConn or not localHitConn then
+            localHitConn = nil
+        end
     end
 
     local function cleanupHitmarker()

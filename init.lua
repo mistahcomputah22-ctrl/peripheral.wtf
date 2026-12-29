@@ -90,6 +90,7 @@ local MODULES = {
     "modules/combat/prediction.lua",
     "modules/combat/silent_aim.lua",
     "modules/combat/weapon_mods.lua",
+    "modules/combat/melee.lua",
     "modules/combat/no_recoil.lua",
     "modules/combat/aimbot.lua",
     "ui/setup.lua",
@@ -371,6 +372,7 @@ local function Cleanup()
     Ctx.Misc.setNoFootsteps(false)
     Ctx.Misc.applyNoSprintPenalty(false)
     if Ctx.Perks and Ctx.Perks.cleanup then pcall(Ctx.Perks.cleanup) end
+    if Ctx.Melee and Ctx.Melee.cleanup then pcall(Ctx.Melee.cleanup) end
     if Ctx.Misc.applyCustomFOV then pcall(Ctx.Misc.applyCustomFOV, false) end
     Ctx.World.setSkyboxEnabled(false)
     Ctx.World.setRemoveClouds(false)

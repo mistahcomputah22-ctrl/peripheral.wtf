@@ -323,6 +323,8 @@ return function(Ctx)
             Duration  = 0.25,
         },
         ShotLogEnabled = false,
+        MeleeBackshot  = false,
+        ZombieHealth   = false,
 
         Tracer = {
             Enabled      = true,
