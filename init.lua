@@ -11390,6 +11390,7 @@ local function Cleanup()
         pcall(Ctx.Combat.applyNoRecoil, 0)
     end
     Ctx.Combat.applyNoSpread(false)
+    if Ctx.Combat.restoreEquipAnywhere then pcall(Ctx.Combat.restoreEquipAnywhere) end
     Ctx.Misc.setNoFootsteps(false)
     Ctx.Misc.applyNoSprintPenalty(false)
     if Ctx.Perks and Ctx.Perks.cleanup then pcall(Ctx.Perks.cleanup) end

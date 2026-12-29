@@ -7,14 +7,16 @@
 -- RayOrigin so the hit always registers from behind the target, making every
 -- melee swing count as a backstab.
 --
--- Zombie health: pins zombie health to a configured value by scanning
--- Workspace.Zombies and setting health-bearing attributes/values.
+-- Zombie health: pins zombie health to a configured value (default 100) by
+-- scanning Workspace.Zombies and continuously re-applying it every second so
+-- the game cannot reset it back down.
 
 return function(Ctx)
     local Services    = Ctx.Services
     local Workspace   = Services.Workspace
     local LocalPlayer = Services.LocalPlayer
     local ReplicatedStorage = Services.ReplicatedStorage
+    local RunService  = Services.RunService
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Network     = Ctx.Network
@@ -26,6 +28,7 @@ return function(Ctx)
         sendOriginal   = nil,
         sendHooked     = false,
         zombieConn     = nil,
+        zombiePinConn  = nil,
         zombieHealth   = 100,
     }
 
@@ -65,7 +68,7 @@ return function(Ctx)
     local function isZombieModel(d)
         if not d or not d.Parent or not d:IsA("Model") then return false end
         local ancestor = d
-        for i = 1, 6 do
+        for i = 1, 8 do
             if not ancestor.Parent then break end
             ancestor = ancestor.Parent
             if ancestor.Name == "Zombies" then
@@ -75,27 +78,56 @@ return function(Ctx)
         return false
     end
 
+    local function pinAllZombies(value)
+        local zombies = Workspace:FindFirstChild("Zombies")
+        if zombies then
+            for _, z in ipairs(zombies:GetChildren()) do
+                if isZombieModel(z) then
+                    setZombieHealth(z, value)
+                end
+            end
+        end
+        -- Also scan all descendants in case zombies are nested deeper
+        pcall(function()
+            for _, d in ipairs(Workspace:GetDescendants()) do
+                if isZombieModel(d) then
+                    setZombieHealth(d, value)
+                end
+            end
+        end)
+    end
+
     local function pinZombieHealth(enabled)
         if not enabled then
             if meleeState.zombieConn then
                 meleeState.zombieConn:Disconnect()
                 meleeState.zombieConn = nil
             end
+            if meleeState.zombiePinConn then
+                meleeState.zombiePinConn:Disconnect()
+                meleeState.zombiePinConn = nil
+            end
             return
         end
 
-        local zombies = Workspace:FindFirstChild("Zombies")
-        if zombies then
-            for _, z in ipairs(zombies:GetChildren()) do
-                setZombieHealth(z, meleeState.zombieHealth)
-            end
-        end
+        pinAllZombies(meleeState.zombieHealth)
 
         meleeState.zombieConn = Workspace.DescendantAdded:Connect(function(d)
             if isZombieModel(d) then
                 task.defer(function()
                     setZombieHealth(d, meleeState.zombieHealth)
                 end)
+            end
+        end)
+
+        -- Continuous re-pin: the game resets zombie health, so re-apply once
+        -- per second to keep it pinned at the target value.
+        local lastPin = 0
+        meleeState.zombiePinConn = RunService.Heartbeat:Connect(function()
+            local now = tick()
+            if now - lastPin >= 1 then
+                lastPin = now
+                pinAllZombies(meleeState.zombieHealth)
             end
         end)
     end
@@ -120,12 +152,16 @@ return function(Ctx)
         if meleeState.sendHooked then return end
 
         local ok, origSend = pcall(function() return Network.Send end)
-        if not ok or type(origSend) ~= "function" then return end
+        if not ok or type(origSend) ~= "function" then
+            warn("[peripheral.wtf] Melee backshot: Network.Send is not a function")
+            return
+        end
 
         meleeState.sendOriginal = origSend
 
         local function wrappedSend(self, name, ...)
-            if name == "Melee Hit Register" then
+            local lname = type(name) == "string" and name:lower() or ""
+            if lname:find("melee") and lname:find("hit") then
                 local args = { ... }
                 -- Packet shape: WeaponId, AttackId, RayOrigin, RayDirection, Position
                 if #args >= 5 then
@@ -140,7 +176,6 @@ return function(Ctx)
                         end
                     end
                 end
-                return origSend(self, name, unpack(args))
             end
             return origSend(self, name, ...)
         end
@@ -150,6 +185,9 @@ return function(Ctx)
         end)
         if okSet then
             meleeState.sendHooked = true
+            print("[peripheral.wtf] Melee backshot: hooked Network.Send")
+        else
+            warn("[peripheral.wtf] Melee backshot: failed to hook Network.Send")
         end
     end
 

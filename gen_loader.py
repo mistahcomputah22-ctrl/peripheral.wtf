@@ -7,9 +7,9 @@
 #   * then the remaining core/module files compiled with loadstring()
 #   * ui/setup.lua last
 # MainLoop()/Cleanup() and the final getgenv() export are carried over from the
-# current init.lua untouched. No readfile() is used anywhere: the executor's
-# readfile resolves from its own download cache rather than real disk, so newly
-# added module files were missing with "Module file not found".
+# current consolidated init.lua untouched. No readfile() is used anywhere: the
+# executor's readfile resolves from its own download cache rather than real disk,
+# so newly added module files were missing with "Module file not found".
 import os
 import sys
 
@@ -68,28 +68,23 @@ def embed(content):
 with open(SRC_INIT, "r", encoding="utf-8") as fh:
     current = fh.read()
 
-# --- Head: keep everything up to (not including) resolveBaseDir() -----------
-anchor_head = "local function resolveBaseDir()"
+# --- Head: everything before the INLINE table -------------------------------
+anchor_head = "local INLINE = {"
 idx_head = current.find(anchor_head)
 if idx_head < 0:
-    sys.exit("FATAL: anchor 'local function resolveBaseDir()' not found in current init.lua")
+    sys.exit("FATAL: anchor 'local INLINE = {' not found in current init.lua")
 pre = current[:idx_head]
 
-# --- Middle: inline table + loader ------------------------------------------
+# --- Tail: everything from loadInline() to EOF ------------------------------
+anchor_tail = "local function loadInline(name)"
+idx_tail = current.find(anchor_tail)
+if idx_tail < 0:
+    sys.exit("FATAL: anchor 'local function loadInline(name)' not found in current init.lua")
+post = current[idx_tail:]
+
+# --- Middle: inline table ---------------------------------------------------
 middle_lines = [
-    "-- peripheral.wtf consolidated loader",
-    "--",
-    "-- Every module source is inlined below as a Lua string chunk and compiled",
-    "-- with loadstring(). This removes the readfile() dependency entirely: the",
-    "-- executor's readfile resolves from its own download cache rather than real",
-    "-- disk, so newly added module files (e.g. modules/combat/melee.lua) were",
-    "-- missing with \"Module file not found\". Embedding the sources avoids that.",
-    "--",
-    "-- Load order: ui/library.lua first (raw script; exports getgenv().library),",
-    "-- then core/module files as loadstring() chunks, ui/setup.lua last.",
-    "--",
     "",
-    "local INLINE = {",
 ]
 for rel in MODULES:
     opener, content, closer = embed(read_source(rel))
@@ -97,62 +92,8 @@ for rel in MODULES:
     middle_lines.append(content)
     middle_lines.append(closer + ",")
 middle_lines.append("}")
-middle_lines.append("")
-middle_lines.append("local function loadInline(name)")
-middle_lines.append("    local source = INLINE[name]")
-middle_lines.append("    if type(source) ~= \"string\" then")
-middle_lines.append("        error(string.format(\"[peripheral.wtf] Missing inlined module: %s\", name))")
-middle_lines.append("    end")
-middle_lines.append("    local chunk, compileErr = loadstring(source, \"@\" .. name)")
-middle_lines.append("    if not chunk then")
-middle_lines.append("        error(string.format(\"[peripheral.wtf] Failed to compile %s: %s\", name, tostring(compileErr)))")
-middle_lines.append("    end")
-middle_lines.append("    return chunk()")
-middle_lines.append("end")
-middle_lines.append("")
-middle_lines.append("-- ui/library.lua is a raw script (it exports getgenv().library); load it first.")
-middle_lines.append("local libOk, libErr = pcall(loadInline, \"ui/library.lua\")")
-middle_lines.append("if not libOk then")
-middle_lines.append("    error(string.format(\"[peripheral.wtf] Failed to load ui/library.lua: %s\", tostring(libErr)))")
-middle_lines.append("end")
-middle_lines.append("")
-middle_lines.append("local Library = getgenv().library or library")
-middle_lines.append("if not Library then")
-middle_lines.append('    error("[peripheral.wtf] ui/library.lua executed but did not set getgenv().library.")')
-middle_lines.append("end")
-middle_lines.append("")
-middle_lines.append("local Ctx = {")
-middle_lines.append("    Library = Library,")
-middle_lines.append("    Options = Library.flags,")
-middle_lines.append("}")
-middle_lines.append("")
-middle_lines.append("-- Remaining modules, loaded in dependency order (ui/library.lua already loaded).")
-middle_lines.append("local MODULES = {")
-for rel in MODULES[1:]:
-    middle_lines.append('    "%s",' % rel)
-middle_lines.append("}")
-middle_lines.append("")
-middle_lines.append("for _, path in ipairs(MODULES) do")
-middle_lines.append("    local ok, runErr = pcall(function()")
-middle_lines.append("        local modInit = loadInline(path)")
-middle_lines.append("        if type(modInit) == \"function\" then")
-middle_lines.append("            modInit(Ctx)")
-middle_lines.append("        end")
-middle_lines.append("    end)")
-middle_lines.append("    if not ok then")
-middle_lines.append('        error(string.format("[peripheral.wtf] Error initializing %s: %s", path, tostring(runErr)))')
-middle_lines.append("    end")
-middle_lines.append("end")
-middle_lines.append("")
 
 middle = "\n".join(middle_lines) + "\n"
-
-# --- Tail: keep everything from the Services locals to EOF ------------------
-anchor_tail = "local Services"
-idx_tail = current.find(anchor_tail)
-if idx_tail < 0:
-    sys.exit("FATAL: anchor 'local Services' not found in current init.lua")
-post = current[idx_tail:]
 
 new_init = pre + middle + post
 

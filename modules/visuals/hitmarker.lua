@@ -7,6 +7,7 @@ return function(Ctx)
     local Players     = Services.Players
     local LocalPlayer = Services.LocalPlayer
     local V2          = Ctx.Math.V2
+    local RGB         = Ctx.Math.RGB
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Visuals     = Ctx.Visuals

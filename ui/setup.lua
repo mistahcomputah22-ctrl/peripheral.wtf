@@ -490,6 +490,9 @@ return function(Ctx)
             State.instantReloadEnabled = v
             if v and not State.reloadHooked then Combat.hookReload() end
         end)
+        addToggle(WepMods, "EquipAnywhere", "Equip in Vehicle", State.equipAnywhere, function(v)
+            if Combat.applyEquipAnywhere then Combat.applyEquipAnywhere(v) end
+        end)
 
         local MeleeSec = col2:AddSection("Melee")
         addToggle(MeleeSec, "MeleeBackshot", "Melee Backshot", globals.MeleeBackshot, function(v)

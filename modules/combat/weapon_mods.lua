@@ -244,6 +244,74 @@ return function(Ctx)
         end
     end
 
+    -- ------------------------------------------------------------------
+    -- Equip anywhere: bypass the "can't be used while seated" vehicle gate
+    -- in Classes.Characters:Equip. The only seated check in the whole game
+    -- is `if self.Sitting and not equippedItem.CanEquipInVehicles` inside
+    -- Class:Equip, and every equip path (hotbar keys, inventory UI, item
+    -- initializers) funnels through it. We wrap the class method and briefly
+    -- clear self.Sitting around the original call so the check passes, then
+    -- restore it. The class module is a singleton, so the hook survives
+    -- respawns; only the flag toggles at runtime.
+    -- ------------------------------------------------------------------
+    local function installEquipAnywhereHook()
+        if State.equipAnywhereHooked then return true end
+
+        local ok, charClass = pcall(function()
+            return require(ReplicatedStorage.Client.Classes.Characters)
+        end)
+        if not ok or type(charClass) ~= "table" then return false end
+
+        local originalEquip = charClass.Equip
+        if type(originalEquip) ~= "function" then return false end
+
+        State.originalEquip = originalEquip
+
+        local okSet = pcall(function()
+            charClass.Equip = function(self, item, ...)
+                if State.equipAnywhere and self and self.Sitting then
+                    local wasSitting = self.Sitting
+                    self.Sitting = false
+                    local okCall, result = pcall(originalEquip, self, item, ...)
+                    self.Sitting = wasSitting
+                    if okCall then
+                        return result
+                    end
+                    error(result, 2)
+                end
+                return originalEquip(self, item, ...)
+            end
+        end)
+
+        if okSet then
+            State.equipAnywhereHooked = true
+            print("[peripheral.wtf] Equip anywhere: hooked Characters.Equip")
+        else
+            warn("[peripheral.wtf] Equip anywhere: failed to hook Characters.Equip")
+        end
+        return okSet
+    end
+
+    local function applyEquipAnywhere(enabled)
+        State.equipAnywhere = enabled and true or false
+        if enabled and not State.equipAnywhereHooked then
+            installEquipAnywhereHook()
+        end
+    end
+
+    local function restoreEquipAnywhere()
+        State.equipAnywhere = false
+        if State.equipAnywhereHooked and type(State.originalEquip) == "function" then
+            local ok = pcall(function()
+                require(ReplicatedStorage.Client.Classes.Characters).Equip = State.originalEquip
+            end)
+            if ok then
+                State.equipAnywhereHooked = false
+                State.originalEquip = nil
+            end
+        end
+    end
+
     local noSpreadWrapper
     local noSpreadOriginal
 
@@ -378,12 +446,14 @@ return function(Ctx)
     hookReload()
     hookReloadOnEquip()
     hookFireModeOnEquip()
+    installEquipAnywhereHook()
 
     State.Connections.weaponCharConn = LocalPlayer.CharacterAdded:Connect(function()
         task.wait(1)
         hookReload()
         hookReloadOnEquip()
         hookFireModeOnEquip()
+        if not State.equipAnywhereHooked then installEquipAnywhereHook() end
         if State.allFireModes and type(applyAllFireModes) == "function" then applyAllFireModes(true) end
     end)
 
@@ -391,4 +461,6 @@ return function(Ctx)
     Combat.applyAllFireModes  = applyAllFireModes
     Combat.applyNoSpread      = applyNoSpread
     Combat.applyNoMuzzleFlash = applyNoMuzzleFlash
+    Combat.applyEquipAnywhere = applyEquipAnywhere
+    Combat.restoreEquipAnywhere = restoreEquipAnywhere
 end
