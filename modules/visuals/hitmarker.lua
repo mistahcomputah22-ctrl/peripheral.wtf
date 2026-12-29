@@ -37,7 +37,7 @@ local SHOT_CONFIRM_WINDOW = 1.5 -- seconds to wait for the server's "Bullet Dama
 local CONFIRM_COLOR = RGB(120, 255, 120)
 
 local function shotText(username, dmg, part, dist, suffix)
-    return string.format("hit %s for %s at %s at %s%s",
+    return string.format("hit %s for %s dmg at %s at %sm%s",
         tostring(username), tostring(dmg), tostring(part or "?"), tostring(dist), suffix or "")
 end
 

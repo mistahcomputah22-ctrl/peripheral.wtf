@@ -202,14 +202,20 @@ return function(Ctx)
         end
     end
 
-    -- Ammo dupe: AR2 reloads are client-initiated — "Initiated" opens a
-    -- server-side reload session, each "Committed" moves a round/mag, and
-    -- "Clear" closes it. With AmmoDupe enabled we announce a longer
-    -- LoopCount on "Initiated", replay the last "Committed" N times while
-    -- the session is still open (the game's own "Clear" is held back until
-    -- the replays are done), then let the "Clear" through. If the server
-    -- validates per commit the replays do nothing; if it trusts the open
-    -- session, rounds dupe. Default off.
+    -- Ammo dupe. AR2 reloads are client-initiated — "Initiated" opens a
+    -- server-side reload session, "Committed" completes the transfer, and
+    -- "Clear" closes it. What a commit transfers depends on the gun:
+    --   box-mag guns  -> the ammo item IS the magazine, so the commit swaps
+    --                    a fresh mag in and returns the old one to
+    --                    inventory: replaying it dupes MAGS AS ITEMS
+    --   internal mags -> the commit moves one round: replaying it dupes
+    --                    rounds into the mag
+    -- With AmmoDupe enabled we announce a longer LoopCount on "Initiated"
+    -- so the session length matches, replay the last "Committed" N times
+    -- while the session is still open (the game's own "Clear" is held back
+    -- until the replays are done), then let the "Clear" through. If the
+    -- server validates per commit the replays do nothing; if it trusts the
+    -- open session, mags/rounds dupe. Default off.
     local dupeSession = 0
     local lastCommit = nil
     local heldClear = nil
@@ -257,14 +263,16 @@ return function(Ctx)
                 if commitArgs then
                     heldClear = { self = self, args = clearArgs }
                     for i = 1, times do
-                        task.delay(i * 0.1, function()
+                        -- Jittered spacing so the replays don't land on a
+                        -- robotic fixed grid.
+                        task.delay(i * 0.1 + math.random() * 0.04, function()
                             if session ~= dupeSession then return end
                             if not (globals.AmmoDupe and globals.AmmoDupe.Enabled) then return end
                             pcall(oldSend, self, "Character Reload Firearm Committed",
                                 table.unpack(commitArgs, 1, commitArgs.n))
                         end)
                     end
-                    task.delay(times * 0.1 + 0.05, function()
+                    task.delay(times * 0.12 + 0.05, function()
                         if session ~= dupeSession then return end
                         flushHeldClear()
                     end)
