@@ -27,6 +27,7 @@ end
 --
 
 
+local INLINE = {
     ["ui/library.lua"] = [=[
 -- Modified support for Krnl and others
 

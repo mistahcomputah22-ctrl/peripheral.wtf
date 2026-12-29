@@ -83,8 +83,11 @@ if idx_tail < 0:
 post = current[idx_tail:]
 
 # --- Middle: inline table ---------------------------------------------------
+# NOTE: `pre` cuts before the anchor line, so the anchor must be re-emitted
+# here. Dropping it leaves the first entry as a bare statement and the file
+# fails to compile with "Expected identifier ... got '['".
 middle_lines = [
-    "",
+    "local INLINE = {",
 ]
 for rel in MODULES:
     opener, content, closer = embed(read_source(rel))
@@ -106,7 +109,8 @@ for rel in MODULES:
 if missing:
     sys.exit("FATAL: sources not embedded verbatim: %s" % ", ".join(missing))
 
-for probe in ["local function MainLoop()", "local function Cleanup()",
+for probe in ["local INLINE = {", "local function loadInline(name)",
+              "local function MainLoop()", "local function Cleanup()",
               "getgenv().CheatLoaded = true", "getgenv().PERIPHERAL_CTX = Ctx",
               "Ctx.UI.SetupUI()", "MainLoop()"]:
     if probe not in new_init:
