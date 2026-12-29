@@ -41,16 +41,32 @@ local BASE_DIR = resolveBaseDir()
 
 local function import(relPath)
     local fullPath = BASE_DIR .. relPath
-    if type(isfile) == "function" and not isfile(fullPath) then
-        -- The executor may mount files at filesystem root without the BASE_DIR
-        -- prefix, so fall back to the raw relPath before giving up.
-        if type(isfile) == "function" and isfile(relPath) then
-            fullPath = relPath
+    local content, readErr
+
+    -- Try the BASE_DIR-prefixed path first, then fall back to raw relPath.
+    -- Some executors resolve readfile/isfile under different roots, so don't
+    -- trust isfile alone; attempt the read directly.
+    if type(readfile) == "function" then
+        local ok, res = pcall(readfile, fullPath)
+        if ok and type(res) == "string" then
+            content = res
         else
-            error(string.format("[peripheral.wtf] Module file not found: %s", fullPath))
+            readErr = tostring(res)
+            local ok2, res2 = pcall(readfile, relPath)
+            if ok2 and type(res2) == "string" then
+                content = res2
+                readErr = nil
+            end
         end
     end
-    local content = readfile(fullPath)
+
+    if type(content) ~= "string" then
+        error(string.format(
+            "[peripheral.wtf] Module file not found: %s (%s)",
+            fullPath, tostring(readErr)
+        ))
+    end
+
     local chunk, compileErr = loadstring(content, "@" .. relPath)
     if not chunk then
         error(string.format("[peripheral.wtf] Failed to compile %s: %s", fullPath, tostring(compileErr)))
