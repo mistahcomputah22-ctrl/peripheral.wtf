@@ -1,19 +1,6 @@
 --!optimize 2
 --!nocheck
 
--- Player ESP with performance optimizations:
---   * View-frustum culling in camera space (culls players outside the FOV cone
---     before the expensive WorldToViewportPoint call).
---   * Distance-tiered update throttling: close players update every frame, mid
---     players every 2 frames, far players every 4 frames, staggered per-player
---     so the cost spreads across frames instead of spiking.
---   * Object pooling: Drawing objects are reused across players (join / respawn
---     / leave) instead of being created and destroyed each time.
---   * Interpolation: ESP box positions lerp toward their target each update so
---     movement looks smooth, especially for throttled far players.
---   * Entity caching: Character / Humanoid / Root / Head are resolved once and
---     cached per player (SetupChams), refreshed only on character change.
-
 return function(Ctx)
     local Services      = Ctx.Services
     local Players       = Services.Players
@@ -53,56 +40,6 @@ return function(Ctx)
     local FAR_RENDER_LIMIT    = 1500
     local FAR_RENDER_LIMIT_SQ = FAR_RENDER_LIMIT * FAR_RENDER_LIMIT
 
-    -- Distance tiers for update throttling (squared studs).
-    local TIER_CLOSE_SQ = 250 * 250   -- every frame
-    local TIER_MID_SQ   = 750 * 750   -- every 2 frames
-    local TIER_FAR_SQ   = FAR_RENDER_LIMIT_SQ  -- every 4 frames
-
-    -- Object pool: Drawing objects reused across players instead of created on
-    -- join/respawn and destroyed on leave. Keyed by drawing kind. Backed by
-    -- State so the pool survives module reloads and can be cleared on unload.
-    local drawPool    = State.ESPDrawPool or { Line = {}, Quad = {}, Text = {} }
-    local drawKind    = State.DrawKind or setmetatable({}, { __mode = "k" })
-    State.ESPDrawPool = drawPool
-    State.DrawKind    = drawKind
-
-    local espPhase = 0 -- stagger phase handed out to each player on creation
-
-    local function poolAcquire(kind)
-        local pool = drawPool[kind]
-        local obj = #pool > 0 and table.remove(pool)
-        if not obj then
-            if kind == "Line" then obj = makeLine()
-            elseif kind == "Quad" then obj = makeQuad()
-            elseif kind == "Text" then obj = makeText(13, 5)
-            else obj = makeLine() end
-        end
-        drawKind[obj] = kind
-        pcall(function() setrenderproperty(obj, "Visible", false) end)
-        return obj
-    end
-
-    local function poolRelease(obj)
-        if not obj then return end
-        local kind = drawKind[obj]
-        local pool = kind and drawPool[kind]
-        if pool then
-            pcall(function() setrenderproperty(obj, "Visible", false) end)
-            table.insert(pool, obj)
-        else
-            pcall(function() obj:Remove() end)
-        end
-    end
-
-    local function clearDrawPool()
-        for kind, pool in next, drawPool do
-            for i = 1, #pool do
-                pcall(function() pool[i]:Remove() end)
-            end
-            table.clear(pool)
-        end
-    end
-
     local function propCache(data, obj)
         local c = data._c[obj]
         if not c then
@@ -138,14 +75,7 @@ return function(Ctx)
         end
     end
 
-    local function registerDraw(data, key, kind, size, zindex)
-        local obj = poolAcquire(kind)
-        if size and obj.Size ~= size then
-            setrenderproperty(obj, "Size", size)
-        end
-        if zindex and obj.ZIndex ~= zindex then
-            setrenderproperty(obj, "ZIndex", zindex)
-        end
+    local function registerDraw(data, key, obj)
         data[key] = obj
         data._drawList[#data._drawList + 1] = obj
         data._c[obj] = { vis = false }
@@ -206,8 +136,6 @@ return function(Ctx)
         highlight.Enabled             = false
         highlight.Parent              = nil
 
-        espPhase = (espPhase + 1) % 4
-
         local data = {
             Highlight = highlight,
 
@@ -241,40 +169,37 @@ return function(Ctx)
             _chamFill      = nil,
             _chamOutColor  = nil,
             _chamOutTrans  = nil,
-            _tierPhase     = espPhase,
-            _dispInit      = false,
         }
         State.ESPObjects[player] = data
 
-        registerDraw(data, "BoxTop",    "Line")
-        registerDraw(data, "BoxBottom", "Line")
-        registerDraw(data, "BoxLeft",   "Line")
-        registerDraw(data, "BoxRight",  "Line")
-        registerDraw(data, "BoxFilled", "Quad")
+        registerDraw(data, "BoxTop",    makeLine())
+        registerDraw(data, "BoxBottom", makeLine())
+        registerDraw(data, "BoxLeft",   makeLine())
+        registerDraw(data, "BoxRight",  makeLine())
+        registerDraw(data, "BoxFilled", makeQuad())
 
         local corners = {
-            registerDraw(data, "CornerTLH", "Line"), registerDraw(data, "CornerTLV", "Line"),
-            registerDraw(data, "CornerTRH", "Line"), registerDraw(data, "CornerTRV", "Line"),
-            registerDraw(data, "CornerBLH", "Line"), registerDraw(data, "CornerBLV", "Line"),
-            registerDraw(data, "CornerBRH", "Line"), registerDraw(data, "CornerBRV", "Line"),
+            registerDraw(data, "CornerTLH", makeLine(2)), registerDraw(data, "CornerTLV", makeLine(2)),
+            registerDraw(data, "CornerTRH", makeLine(2)), registerDraw(data, "CornerTRV", makeLine(2)),
+            registerDraw(data, "CornerBLH", makeLine(2)), registerDraw(data, "CornerBLV", makeLine(2)),
+            registerDraw(data, "CornerBRH", makeLine(2)), registerDraw(data, "CornerBRV", makeLine(2)),
         }
         for i = 1, #corners do corners[i].Thickness = 2 end
 
-        local hpBG = registerDraw(data, "HPBarBG", "Line")
+        local hpBG = registerDraw(data, "HPBarBG", Drawing.new("Line"))
         hpBG.Thickness = 5; hpBG.Visible = false
-        local hpFG = registerDraw(data, "HPBar", "Line")
+        local hpFG = registerDraw(data, "HPBar", Drawing.new("Line"))
         hpFG.Thickness = 3; hpFG.Visible = false
 
-        registerDraw(data, "NameDraw", "Text", 13, 5)
-        registerDraw(data, "WeapDraw", "Text", 12, 5)
-        registerDraw(data, "DistDraw", "Text", 12, 5)
-        registerDraw(data, "HPLabel",  "Text", 11, 5)
-        applyProps(data.HPLabel, {
+        registerDraw(data, "NameDraw", makeText(13, 5))
+        registerDraw(data, "WeapDraw", makeText(12, 5))
+        registerDraw(data, "DistDraw", makeText(12, 5))
+        registerDraw(data, "HPLabel", applyProps(Drawing.new("Text"), {
             Size = 11, Font = 2, Center = true, Outline = true,
             OutlineColor = RGB(0, 0, 0), ZIndex = 5,
-        })
+        }))
 
-        local tracer = registerDraw(data, "Tracer", "Line", nil, 1)
+        local tracer = registerDraw(data, "Tracer", makeLine(1))
         tracer.Thickness = 1.5
     end
 
@@ -287,13 +212,18 @@ return function(Ctx)
         if data.ChildAddedConn        then data.ChildAddedConn:Disconnect() end
         if data.FolderRemovedConn     then data.FolderRemovedConn:Disconnect() end
 
+        -- No visibility-cache to invalidate here: the weak-keyed
+        -- VisibilityCache sweep in the render loop handles staleness.
         if data.Highlight then data.Highlight:Destroy() end
 
         for i = 1, #data._drawList do
-            poolRelease(data._drawList[i])
+            local obj = data._drawList[i]
+            local c = data._c[obj]
+            if c and c.vis then
+                setrenderproperty(obj, "Visible", false)
+            end
+            pcall(function() obj:Remove() end)
         end
-        table.clear(data._drawList)
-        table.clear(data._c)
 
         State.ESPObjects[player]              = nil
         State.HealthCache[player.UserId]      = nil
@@ -378,7 +308,6 @@ return function(Ctx)
             data.Humanoid  = nil
             data.Root      = nil
             data.Head      = nil
-            data._dispInit = false
             if data.Highlight then
                 -- ChildRemoved fires after Destroy(): unparenting a locked
                 -- Highlight throws, which would skip the cache clears below.
@@ -569,7 +498,6 @@ return function(Ctx)
     end
 
     local espActive = true
-    local espFrame  = 0
     local function UpdateESP(mousePos, vpX, vpY)
         local esp = globals.ESP
 
@@ -596,10 +524,7 @@ return function(Ctx)
         if not esp.Enabled then
             if espActive then
                 espActive = false
-                for _, data in next, State.ESPObjects do
-                    hideAll(data)
-                    data._dispInit = false
-                end
+                for _, data in next, State.ESPObjects do hideAll(data) end
             end
             return
         end
@@ -611,11 +536,7 @@ return function(Ctx)
         local camCF     = Camera.CFrame
         local camPos    = camCF.Position
         local lookVec   = camCF.LookVector
-        local rightVec  = camCF.RightVector
-        local upVec     = camCF.UpVector
-        local fov       = Camera.FieldOfView
-        local vTan      = math.tan(math.rad(fov * 0.5))
-        local aspect    = vpX / math.max(vpY, 1)
+        local lx, ly, lz = lookVec.X, lookVec.Y, lookVec.Z
 
         local maxDist   = esp.MaxDistance
         local maxDistSq = maxDist * maxDist
@@ -645,9 +566,6 @@ return function(Ctx)
         local nameColor   = esp.NameColor
         local hpLow, hpNorm = esp.HealthLowColor, esp.HealthNormalColor
 
-        espFrame += 1
-        local frameCounter = espFrame
-
         for player, data in next, State.ESPObjects do
             local character = data.Character
             local humanoid  = data.Humanoid
@@ -658,9 +576,7 @@ return function(Ctx)
                 and humanoid and humanoid.Health > 0
                 and root and root.Parent
                 and head and head.Parent) then
-                hideAll(data)
-                data._dispInit = false
-                continue
+                hideAll(data); continue
             end
 
             local rootPos = root.Position
@@ -670,66 +586,28 @@ return function(Ctx)
             local distSq = dx * dx + dy * dy + dz * dz
 
             if distSq > maxDistSq then
-                hideAll(data)
-                data._dispInit = false
-                continue
+                hideAll(data); continue
             end
 
-            -- View-frustum cull in camera space. Rejects players outside the
-            -- FOV cone (and behind the camera) using only dot products, so the
-            -- relatively expensive WorldToViewportPoint is never called for
-            -- them. A small margin is folded into the limits via the <= 0.25
-            -- depth gate so edge cases don't flicker.
-            local vz = dx * lookVec.X + dy * lookVec.Y + dz * lookVec.Z
-            if vz <= 0.25 then
-                hideAll(data)
-                data._dispInit = false
-                continue
-            end
-            local vx = dx * rightVec.X + dy * rightVec.Y + dz * rightVec.Z
-            local vy = dx * upVec.X    + dy * upVec.Y    + dz * upVec.Z
-            -- Small margin so players don't pop in/out exactly at the FOV edge.
-            local vLimit = vz * vTan * 1.05
-            local hLimit = vLimit * aspect * 1.05
-            if vx < -hLimit or vx > hLimit or vy < -vLimit or vy > vLimit then
-                hideAll(data)
-                data._dispInit = false
-                continue
+            if dx * lx + dy * ly + dz * lz <= 0 then
+                hideAll(data); continue
             end
 
-            -- Distance-tiered update throttling with a staggered per-player
-            -- phase so updates spread across frames instead of clustering.
-            local tier
-            if distSq <= TIER_CLOSE_SQ   then tier = 1
-            elseif distSq <= TIER_MID_SQ then tier = 2
-            else                             tier = 4 end
-            if (frameCounter + (data._tierPhase or 0)) % tier ~= 0 then
-                -- Off-tick: keep the last drawn visuals frozen. This is the
-                -- main saving -- no WorldToViewportPoint and no property
-                -- writes for throttled players this frame. They are still
-                -- culled above if they leave range or the frustum.
-                continue
-            end
+            local nearRange = distSq <= FAR_RENDER_LIMIT_SQ
 
-            -- Project the root to screen (throttled by tier above).
             local topRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y + TOP_OFF, rootPos.Z))
             if topRaw.Z <= 0 then
-                hideAll(data)
-                data._dispInit = false
-                continue
+                hideAll(data); continue
             end
 
             local topX, topY = topRaw.X, topRaw.Y
             local botX, botY = topX, topY
             -- The bottom projection is only needed for close-range boxes and
             -- for labels/tracers; skip it for distant name-only ESP.
-            local nearRange = distSq <= FAR_RENDER_LIMIT_SQ
             if nearRange or showDist or showWeapon or showTracers then
                 local botRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y - BOT_OFF, rootPos.Z))
                 if botRaw.Z <= 0 then
-                    hideAll(data)
-                    data._dispInit = false
-                    continue
+                    hideAll(data); continue
                 end
                 botX, botY = botRaw.X, botRaw.Y
             end
@@ -742,28 +620,8 @@ return function(Ctx)
 
             if right < -CULL_MARGIN or left > vpX + CULL_MARGIN
                 or bot < -CULL_MARGIN or top > vpY + CULL_MARGIN then
-                hideAll(data)
-                data._dispInit = false
-                continue
+                hideAll(data); continue
             end
-
-            -- Interpolate the box toward its target screen position. Close
-            -- players snap quickly; far players lag slightly, which both looks
-            -- smoother and masks the lower update rate of throttled tiers.
-            local alpha = (tier == 1 and 0.45) or (tier == 2 and 0.22) or 0.10
-            if not data._dispInit then
-                data._dispL, data._dispT, data._dispR, data._dispB = left, top, right, bot
-                data._dispInit = true
-            else
-                data._dispL = data._dispL + (left - data._dispL) * alpha
-                data._dispT = data._dispT + (top  - data._dispT) * alpha
-                data._dispR = data._dispR + (right - data._dispR) * alpha
-                data._dispB = data._dispB + (bot  - data._dispB) * alpha
-            end
-            local iL, iT, iR, iB = data._dispL, data._dispT, data._dispR, data._dispB
-            local iHeight = mabs(iB - iT)
-            local iWidth  = iHeight * 0.5
-            local iCX     = (iL + iR) * 0.5
 
             if showChams and data.Highlight then
                 local use = true
@@ -825,10 +683,10 @@ return function(Ctx)
             end
 
             if showBox and nearRange then
-                drawLine(data, data.BoxTop,    iL, iT, iR, iT, boxColor)
-                drawLine(data, data.BoxBottom, iL, iB, iR, iB, boxColor)
-                drawLine(data, data.BoxLeft,   iL, iT, iL, iB, boxColor)
-                drawLine(data, data.BoxRight,  iR, iT, iR, iB, boxColor)
+                drawLine(data, data.BoxTop,    left,  top, right, top, boxColor)
+                drawLine(data, data.BoxBottom, left,  bot, right, bot, boxColor)
+                drawLine(data, data.BoxLeft,   left,  top, left,  bot, boxColor)
+                drawLine(data, data.BoxRight,  right, top, right, bot, boxColor)
             else
                 setVis(data, data.BoxTop, false)
                 setVis(data, data.BoxBottom, false)
@@ -838,26 +696,26 @@ return function(Ctx)
 
             if showFilled and nearRange then
                 setColor(data, data.BoxFilled, boxColor)
-                setrenderproperty(data.BoxFilled, "PointA", V2(iL, iT))
-                setrenderproperty(data.BoxFilled, "PointB", V2(iR, iT))
-                setrenderproperty(data.BoxFilled, "PointC", V2(iR, iB))
-                setrenderproperty(data.BoxFilled, "PointD", V2(iL, iB))
+                setrenderproperty(data.BoxFilled, "PointA", V2(left, top))
+                setrenderproperty(data.BoxFilled, "PointB", V2(right, top))
+                setrenderproperty(data.BoxFilled, "PointC", V2(right, bot))
+                setrenderproperty(data.BoxFilled, "PointD", V2(left, bot))
                 setVis(data, data.BoxFilled, true)
             else
                 setVis(data, data.BoxFilled, false)
             end
 
             if showCorner and nearRange then
-                local cw = math.max(iHeight * 0.07, iWidth * 0.25)
-                local ch = math.max(iHeight * 0.07, iHeight * 0.25)
-                drawLine(data, data.CornerTLH, iL,  iT, iL + cw, iT, cornerColor)
-                drawLine(data, data.CornerTLV, iL,  iT, iL,  iT + ch, cornerColor)
-                drawLine(data, data.CornerTRH, iR,  iT, iR - cw, iT, cornerColor)
-                drawLine(data, data.CornerTRV, iR,  iT, iR,  iT + ch, cornerColor)
-                drawLine(data, data.CornerBLH, iL,  iB, iL + cw, iB, cornerColor)
-                drawLine(data, data.CornerBLV, iL,  iB, iL,  iB - ch, cornerColor)
-                drawLine(data, data.CornerBRH, iR,  iB, iR - cw, iB, cornerColor)
-                drawLine(data, data.CornerBRV, iR,  iB, iR,  iB - ch, cornerColor)
+                local cw = math.max(height * 0.07, (right - left) * 0.25)
+                local ch = math.max(height * 0.07, (bot - top) * 0.25)
+                drawLine(data, data.CornerTLH, left,  top, left + cw, top, cornerColor)
+                drawLine(data, data.CornerTLV, left,  top, left,  top + ch, cornerColor)
+                drawLine(data, data.CornerTRH, right, top, right - cw, top, cornerColor)
+                drawLine(data, data.CornerTRV, right, top, right,  top + ch, cornerColor)
+                drawLine(data, data.CornerBLH, left,  bot, left + cw, bot, cornerColor)
+                drawLine(data, data.CornerBLV, left,  bot, left,  bot - ch, cornerColor)
+                drawLine(data, data.CornerBRH, right, bot, right - cw, bot, cornerColor)
+                drawLine(data, data.CornerBRV, right, bot, right,  bot - ch, cornerColor)
             else
                 setVis(data, data.CornerTLH, false); setVis(data, data.CornerTLV, false)
                 setVis(data, data.CornerTRH, false); setVis(data, data.CornerTRV, false)
@@ -867,16 +725,16 @@ return function(Ctx)
 
             if hpRatio then
                 if showHPBar then
-                    local barX    = iL - 6
-                    local fillTop = iB - iHeight * hpRatio
-                    drawLine(data, data.HPBarBG, barX, iT, barX, iB, BLACK)
-                    drawLine(data, data.HPBar, barX, fillTop, barX, iB, hpCol)
+                    local barX    = left - 6
+                    local fillTop = bot - (bot - top) * hpRatio
+                    drawLine(data, data.HPBarBG, barX, top, barX, bot, BLACK)
+                    drawLine(data, data.HPBar, barX, fillTop, barX, bot, hpCol)
                 else
                     setVis(data, data.HPBarBG, false)
                     setVis(data, data.HPBar, false)
                 end
                 if showHPText then
-                    drawText(data, data.HPLabel, hpText, hpCol, iL - 18, iT + iHeight * 0.5 - 5)
+                    drawText(data, data.HPLabel, hpText, hpCol, left - 18, top + (bot - top) * 0.5 - 5)
                 else
                     setVis(data, data.HPLabel, false)
                 end
@@ -886,17 +744,19 @@ return function(Ctx)
                 setVis(data, data.HPLabel, false)
             end
 
+            local cx = topX
+
             if showName then
-                drawText(data, data.NameDraw, data._nameText, nameColor, iCX, iT - 16)
+                drawText(data, data.NameDraw, data._nameText, nameColor, cx, top - 16)
             else
                 setVis(data, data.NameDraw, false)
             end
 
-            local labelY = iB + 2
+            local labelY = bot + 2
 
             if showWeapon then
                 local nm = getCachedWeapon(player, character)
-                drawText(data, data.WeapDraw, nm, TEXT_GREY, iCX, labelY)
+                drawText(data, data.WeapDraw, nm, TEXT_GREY, cx, labelY)
                 labelY = labelY + 13
             else
                 setVis(data, data.WeapDraw, false)
@@ -908,14 +768,14 @@ return function(Ctx)
                     data._distInt = dInt
                     data._distStr = dInt .. "m"
                 end
-                drawText(data, data.DistDraw, data._distStr, TEXT_GREY, iCX, labelY)
+                drawText(data, data.DistDraw, data._distStr, TEXT_GREY, cx, labelY)
             else
                 setVis(data, data.DistDraw, false)
             end
 
             if showTracers then
-                local rootX = iCX
-                local rootY = iT + (iB - iT) * ROOT_FRAC
+                local rootX = topX + (botX - topX) * ROOT_FRAC
+                local rootY = topY + (botY - topY) * ROOT_FRAC
                 local ox, oy = vpX * 0.5, vpY
                 if     tracerOrigin == "Center" then ox, oy = vpX * 0.5, vpY * 0.5
                 elseif tracerOrigin == "Mouse"  then ox, oy = mousePos.X, mousePos.Y
@@ -928,9 +788,6 @@ return function(Ctx)
         end
     end
 
-    ESP.RemoveESP       = RemoveESP
-    ESP.UpdateESP       = UpdateESP
-    ESP.PoolAcquire     = poolAcquire
-    ESP.PoolRelease     = poolRelease
-    ESP.clearDrawPool   = clearDrawPool
+    ESP.RemoveESP = RemoveESP
+    ESP.UpdateESP = UpdateESP
 end

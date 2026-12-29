@@ -270,7 +270,6 @@ local function Cleanup()
     if Ctx.ESP.CorpseContainer and Ctx.ESP.CorpseContainer.Parent then
         Ctx.ESP.CorpseContainer:Destroy()
     end
-    if Ctx.ESP and Ctx.ESP.clearDrawPool then pcall(Ctx.ESP.clearDrawPool) end
 
     if State.Connections.renderConn         then State.Connections.renderConn:Disconnect() end
     if State.Connections.inputBeganConn     then State.Connections.inputBeganConn:Disconnect() end
