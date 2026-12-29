@@ -3,6 +3,7 @@
 
 return function(Ctx)
     local Services    = Ctx.Services
+    local RunService  = Services.RunService
     local Players     = Services.Players
     local LocalPlayer = Services.LocalPlayer
     local V2          = Ctx.Math.V2
