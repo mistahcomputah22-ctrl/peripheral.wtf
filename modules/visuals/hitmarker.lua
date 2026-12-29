@@ -24,7 +24,81 @@ return function(Ctx)
         return conn
     end
 
-    local hitSound = Instance.new("Sound")
+    -- Shot log: upper-left text log below chat.
+-- "hit <username> in <bodyPart> for <dmg> at <studs> studs"
+-- "shot invalidated" when a hit fails to register server-side.
+local shotLogEntries = {}
+local MAX_SHOT_LOG = 10
+local SHOT_LOG_LIFE = 6 -- seconds each entry stays on screen
+
+local function addShotLog(username, part, damage, distance, invalidated)
+    local text, color
+    if invalidated then
+        text = "shot invalidated"
+        color = RGB(255, 60, 60)
+    else
+        local dmg = type(damage) == "number" and math.floor(damage + 0.5) or "?"
+        local dist = type(distance) == "number" and math.floor(distance + 0.5) or "?"
+        text = string.format("hit %s in %s for %s at %s studs",
+            tostring(username), tostring(part or "?"), tostring(dmg), tostring(dist))
+        color = RGB(255, 255, 255)
+    end
+
+    table.insert(shotLogEntries, 1, {
+        text = text,
+        color = color,
+        expireAt = os.clock() + SHOT_LOG_LIFE,
+        drawing = nil,
+    })
+
+    while #shotLogEntries > MAX_SHOT_LOG do
+        local old = table.remove(shotLogEntries)
+        if old.drawing then
+            pcall(function() old.drawing:Destroy() end)
+        end
+    end
+end
+
+local function renderShotLog()
+    if not globals.ShotLogEnabled then
+        for _, e in ipairs(shotLogEntries) do
+            if e.drawing then
+                pcall(function() e.drawing.Visible = false end)
+            end
+        end
+        return
+    end
+
+    local now = os.clock()
+    local y = 95 -- start below typical chat position
+
+    -- expire old entries
+    local i = 1
+    while i <= #shotLogEntries do
+        if now >= shotLogEntries[i].expireAt then
+            local old = table.remove(shotLogEntries, i)
+            if old.drawing then
+                pcall(function() old.drawing:Destroy() end)
+            end
+        else
+            i = i + 1
+        end
+    end
+
+    -- draw remaining entries
+    for _, e in ipairs(shotLogEntries) do
+        if not e.drawing then
+            e.drawing = Visuals.makeText(14, 20)
+        end
+        setrenderproperty(e.drawing, "Text", e.text)
+        setrenderproperty(e.drawing, "Position", V2(10, y))
+        setrenderproperty(e.drawing, "Color", e.color)
+        setrenderproperty(e.drawing, "Visible", true)
+        y = y + 18
+    end
+end
+
+local hitSound = Instance.new("Sound")
     hitSound.SoundId = "rbxassetid://4764109000"
     hitSound.Volume  = State.hitSoundVolume
     hitSound.Parent  = workspace
@@ -119,6 +193,26 @@ return function(Ctx)
             local hum = charModel:FindFirstChildOfClass("Humanoid")
             if not hum then return end
 
+            -- Build shot log entry
+            local username = Players:GetPlayerFromCharacter(charModel)
+            username = username and username.Name or charModel.Name
+            local partName = hitPart.Name
+
+            local damage = 0
+            if type(damageArg) == "number" then
+                damage = damageArg
+            elseif type(damageArg) == "table" and type(damageArg.Damage) == "number" then
+                damage = damageArg.Damage
+            end
+
+            local distance = 0
+            local lpHrp = lpChar and lpChar:FindFirstChild("HumanoidRootPart")
+            if lpHrp and position then
+                distance = (lpHrp.Position - position).Magnitude
+            end
+
+            addShotLog(username, partName, damage, distance, false)
+
             -- Fire hitmarker (kill detection not available - victim health
             -- never syncs client-side, so always use normal color)
             fireHitmarker(false)
@@ -149,6 +243,13 @@ return function(Ctx)
             end)
             hitSound = nil
         end
+        -- destroy shot log drawings
+        for _, e in ipairs(shotLogEntries) do
+            if e.drawing then
+                pcall(function() e.drawing:Destroy() end)
+            end
+        end
+        table.clear(shotLogEntries)
     end
 
     -- Try to connect immediately; retry after a delay if the module isn't
@@ -158,6 +259,9 @@ return function(Ctx)
         task.delay(2, connectLocalHit)
         task.delay(5, connectLocalHit)
     end
+
+    -- Render shot log every frame
+    trackConn(RunService.Heartbeat:Connect(renderShotLog))
 
     Visuals.playHitSound     = playHitSound
     Visuals.fireHitmarker    = fireHitmarker

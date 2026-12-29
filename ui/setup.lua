@@ -591,6 +591,7 @@ return function(Ctx)
         addSlider(HM, "HitmarkerSize", "HM Size", 2, 30, globals.Hitmarker.Size, function(v) globals.Hitmarker.Size = v end)
         addSlider(HM, "HitmarkerDuration", "Duration (ms)", 50, 800, 250, function(v) globals.Hitmarker.Duration = v / 1000 end)
         addColor(HM, "HitmarkerColor", "Hit Color", globals.Hitmarker.Color, function(v) globals.Hitmarker.Color = v end)
+        addToggle(HM, "ShotLogEnabled", "Shot Log", globals.ShotLogEnabled, function(v) globals.ShotLogEnabled = v end)
     end
 
     local function buildMiscTab(tab)
