@@ -42,7 +42,13 @@ local BASE_DIR = resolveBaseDir()
 local function import(relPath)
     local fullPath = BASE_DIR .. relPath
     if type(isfile) == "function" and not isfile(fullPath) then
-        error(string.format("[peripheral.wtf] Module file not found: %s", fullPath))
+        -- The executor may mount files at filesystem root without the BASE_DIR
+        -- prefix, so fall back to the raw relPath before giving up.
+        if type(isfile) == "function" and isfile(relPath) then
+            fullPath = relPath
+        else
+            error(string.format("[peripheral.wtf] Module file not found: %s", fullPath))
+        end
     end
     local content = readfile(fullPath)
     local chunk, compileErr = loadstring(content, "@" .. relPath)
