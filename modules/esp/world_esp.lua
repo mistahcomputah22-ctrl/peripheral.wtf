@@ -20,6 +20,26 @@ return function(Ctx)
         and setrenderproperty
         or function(obj, prop, value) obj[prop] = value end
 
+    -- Reuse Drawing objects for world labels via the player_esp object pool so
+    -- corpses / vehicles don't create and destroy a Drawing every spawn. Falls
+    -- back to a fresh Drawing if the pool isn't wired up yet (player_esp loads
+    -- after this module, so the very first corpse / vehicle use makeLabel).
+    local function worldLabel(size, zindex)
+        local fn = ESP.PoolAcquire
+        local draw = fn and fn("Text") or makeLabel(size, zindex)
+        if draw then
+            if size and draw.Size ~= size then setrenderproperty(draw, "Size", size) end
+            if zindex and draw.ZIndex ~= zindex then setrenderproperty(draw, "ZIndex", zindex) end
+        end
+        return draw
+    end
+
+    local function worldRelease(draw)
+        if not draw then return end
+        local fn = ESP.PoolRelease
+        if fn then fn(draw) else pcall(function() draw:Remove() end) end
+    end
+
     local worldESPStopped = false
     local corpseConns = {}
     local worldConns = {}
@@ -84,7 +104,7 @@ return function(Ctx)
             return
         end
 
-        local draw = makeLabel(13, 5)
+        local draw = worldLabel(13, 5)
         State.CorpseESP[corpse] = {
             Draw  = draw,
             Label = draw,
@@ -100,9 +120,7 @@ return function(Ctx)
     local function RemoveCorpseESP(corpse)
         local data = State.CorpseESP[corpse]
         if not data then return end
-        if data.Draw then
-            pcall(function() data.Draw:Remove() end)
-        end
+        worldRelease(data.Draw)
         State.CorpseESP[corpse] = nil
     end
 
@@ -149,14 +167,12 @@ return function(Ctx)
     local function createVehicleESP(vehicle)
         if worldESPStopped then return end
         if State.VehicleESPObjects[vehicle] then return end
-        local draw = applyProps(Drawing.new("Text"), {
-            Size         = 14,
+        local draw = worldLabel(14, 10)
+        applyProps(draw, {
             Font         = 2,
             Center       = true,
             Outline      = true,
             OutlineColor = RGB(0, 0, 0),
-            ZIndex       = 10,
-            Visible      = false,
         })
         State.VehicleESPObjects[vehicle] = {
             Draw  = draw,
@@ -171,7 +187,7 @@ return function(Ctx)
     local function destroyVehicleESP(vehicle)
         local data = State.VehicleESPObjects[vehicle]
         if not data then return end
-        pcall(function() data.Draw:Remove() end)
+        worldRelease(data.Draw)
         State.VehicleESPObjects[vehicle] = nil
     end
 
