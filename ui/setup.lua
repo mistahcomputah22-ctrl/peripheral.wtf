@@ -493,6 +493,9 @@ return function(Ctx)
         addToggle(WepMods, "EquipAnywhere", "Equip in Vehicle", State.equipAnywhere, function(v)
             if Combat.applyEquipAnywhere then Combat.applyEquipAnywhere(v) end
         end)
+        addToggle(WepMods, "VehicleCombat", "Shoot/Reload in Vehicle", globals.VehicleCombat, function(v)
+            if Combat.applyVehicleCombat then Combat.applyVehicleCombat(v) end
+        end)
 
         local MeleeSec = col2:AddSection("Melee")
         addToggle(MeleeSec, "MeleeBackshot", "Melee Backshot", globals.MeleeBackshot, function(v)

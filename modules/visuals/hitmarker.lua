@@ -33,6 +33,8 @@ return function(Ctx)
 local shotLogEntries = {}
 local MAX_SHOT_LOG = 10
 local SHOT_LOG_LIFE = 6 -- seconds each entry stays on screen
+local SHOT_CONFIRM_WINDOW = 1.5 -- seconds to wait for the server's "Bullet Damage"
+local CONFIRM_COLOR = RGB(120, 255, 120)
 
 local function addShotLog(username, part, damage, distance, invalidated)
     local text, color
@@ -51,6 +53,7 @@ local function addShotLog(username, part, damage, distance, invalidated)
         text = text,
         color = color,
         expireAt = os.clock() + SHOT_LOG_LIFE,
+        confirmed = false, -- flips true when the server sends "Bullet Damage"
         drawing = nil,
     })
 
@@ -58,6 +61,23 @@ local function addShotLog(username, part, damage, distance, invalidated)
         local old = table.remove(shotLogEntries)
         if old.drawing then
             pcall(function() old.drawing:Destroy() end)
+        end
+    end
+end
+
+-- The game feeds inbound "Bullet Damage" (Client.Libraries.Bullets) into its
+-- damage numbers + hit feedback, so receiving it proves the hit registered
+-- server-side. Mark the newest unconfirmed entry.
+local function confirmNewestShot()
+    for _, e in ipairs(shotLogEntries) do
+        if not e.confirmed then
+            e.confirmed = true
+            if not e.invalidated then
+                e.text = e.text .. " (confirmed)"
+                e.color = CONFIRM_COLOR
+                e._text, e._color = nil, nil -- force redraw next frame
+            end
+            return
         end
     end
 end
@@ -96,6 +116,17 @@ local function renderShotLog()
         end
     end
 
+    -- shots the server never confirmed inside the window
+    for _, e in ipairs(shotLogEntries) do
+        if not e.confirmed and not e.invalidated
+            and now >= e.expireAt - SHOT_LOG_LIFE + SHOT_CONFIRM_WINDOW then
+            e.invalidated = true
+            e.text = "shot invalidated"
+            e.color = RGB(255, 60, 60)
+            e._text, e._color = nil, nil
+        end
+    end
+
     -- draw remaining entries; only write a property when its value changed
     for _, e in ipairs(shotLogEntries) do
         if not e.drawing then
@@ -123,13 +154,16 @@ local function renderShotLog()
 end
 
 local hitSound = Instance.new("Sound")
-    hitSound.SoundId = "rbxassetid://4764109000"
+    -- rbxasset built-in: loads instantly, can't be moderated (the old
+    -- rbxassetid://4764109000 asset is dead and played nothing).
+    hitSound.SoundId = "rbxasset://sounds/electronicpingshort.wav"
     hitSound.Volume  = State.hitSoundVolume
     hitSound.Parent  = workspace
 
     local function playHitSound()
         if not hitSound then return end
         hitSound.Volume = State.hitSoundVolume
+        hitSound.PlaybackSpeed = 1.15 + math.random() * 0.15
         hitSound:Play()
     end
 
@@ -187,6 +221,11 @@ local hitSound = Instance.new("Sound")
     -- it instead of watching Humanoid.Health (which is a decoy pinned at 100
     -- in AR2 — real health never syncs client-side).
     local localHitConn = nil
+
+    -- "Bullet Damage" listener state (declared here so cleanupHitmarker,
+    -- which is defined below, closes over the same locals).
+    local bulletDamageHooked = false
+    local bulletDamageConn = nil
 
     local function getBulletsModule()
         -- Try the direct library path first (works in AR2), then fall back to
@@ -272,6 +311,11 @@ local hitSound = Instance.new("Sound")
             pcall(function() localHitConn:Disconnect() end)
             localHitConn = nil
         end
+        bulletDamageHooked = false
+        if bulletDamageConn then
+            pcall(function() bulletDamageConn:Disconnect() end)
+            bulletDamageConn = nil
+        end
         for _, conn in ipairs(hitmarkerConns) do
             pcall(function() conn:Disconnect() end)
         end
@@ -303,6 +347,32 @@ local hitSound = Instance.new("Sound")
     if not localHitConn then
         task.delay(2, connectLocalHit)
         task.delay(5, connectLocalHit)
+    end
+
+    -- Server-confirmed hits: subscribe our own "Bullet Damage" listener on
+    -- the game's Network dispatcher (the same packet its damage numbers run
+    -- on) and confirm the newest shot-log entry with it.
+    local function connectBulletDamage()
+        if bulletDamageHooked then return end
+        local ok, network = pcall(function()
+            return require(game:GetService("ReplicatedStorage").Client.Libraries.Network)
+        end)
+        if not ok or type(network) ~= "table" then return end
+        local okAdd, result = pcall(function()
+            return network:Add("Bullet Damage", function()
+                if not hitmarkerActive then return end
+                confirmNewestShot()
+            end)
+        end)
+        if okAdd then
+            bulletDamageHooked = true
+            bulletDamageConn = result
+        end
+    end
+    connectBulletDamage()
+    if not bulletDamageHooked then
+        task.delay(2, connectBulletDamage)
+        task.delay(5, connectBulletDamage)
     end
 
     -- Render shot log every frame

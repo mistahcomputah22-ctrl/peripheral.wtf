@@ -474,10 +474,81 @@ return function(Ctx)
         if State.allFireModes and type(applyAllFireModes) == "function" then applyAllFireModes(true) end
     end)
 
+    -- ------------------------------------------------------------------
+    -- Vehicle combat. The game's render step gates UseItem dispatch on
+    -- `not humanoid.Sitting` (Client.Classes.Characters), so while seated
+    -- EquippedItem.OnUse never runs no matter what the input flags say —
+    -- and OnReload flat-out returns on `if player.Sitting`. While seated
+    -- with a firearm equipped we run the game's own paths ourselves:
+    --   MouseButton1 -> mirror networkedItemUsage: UsingItem = true then
+    --                   item:OnUse(char) — automatic guns keep firing while
+    --                   UseItemInput stays true, semis fire once per press
+    --   R            -> flip char.Sitting off around OnReload's synchronous
+    --                   gate, restore right after (the async reload
+    --                   callbacks never re-check Sitting)
+    -- ------------------------------------------------------------------
+    local vehicleConns = nil
+    local function applyVehicleCombat(enabled)
+        State.VehicleCombat = enabled and true or false
+        if vehicleConns then
+            for _, conn in ipairs(vehicleConns) do
+                pcall(function() conn:Disconnect() end)
+            end
+            vehicleConns = nil
+        end
+        if not enabled then return end
+
+        local UIS = game:GetService("UserInputService")
+        vehicleConns = {}
+
+        local function getVehicleFirearm()
+            if not State.VehicleCombat then return nil, nil end
+            local char = getPlayerChar()
+            if not char or not char.Sitting or not char.EquippedItem then return nil, nil end
+            local item = char.EquippedItem
+            if item.Type ~= "Firearm" then return nil, nil end
+            return char, item
+        end
+
+        -- Fire
+        table.insert(vehicleConns, UIS.InputBegan:Connect(function(input, processed)
+            if processed then return end
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+            local char, item = getVehicleFirearm()
+            if not char then return end
+
+            char.UseItemInput = true
+            if char.UsingItem then return end -- an OnUse loop is already running
+            char.UsingItem = true
+            task.spawn(function()
+                pcall(function() item:OnUse(char) end)
+                char.UsingItem = false
+            end)
+        end))
+        table.insert(vehicleConns, UIS.InputEnded:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+            local char = getPlayerChar()
+            if char then char.UseItemInput = false end
+        end))
+
+        -- Reload (Sitting-bypass shim around OnReload's synchronous gate)
+        table.insert(vehicleConns, UIS.InputBegan:Connect(function(input, processed)
+            if processed then return end
+            if input.KeyCode ~= Enum.KeyCode.R then return end
+            local char, item = getVehicleFirearm()
+            if not char or type(item.OnReload) ~= "function" then return end
+            local wasSitting = char.Sitting
+            char.Sitting = false
+            pcall(item.OnReload, item, char, nil)
+            char.Sitting = wasSitting
+        end))
+    end
+
     Combat.hookReload         = hookReload
     Combat.applyAllFireModes  = applyAllFireModes
     Combat.applyNoSpread      = applyNoSpread
     Combat.applyNoMuzzleFlash = applyNoMuzzleFlash
     Combat.applyEquipAnywhere = applyEquipAnywhere
     Combat.restoreEquipAnywhere = restoreEquipAnywhere
+    Combat.applyVehicleCombat = applyVehicleCombat
 end

@@ -333,19 +333,69 @@ return function(Ctx)
     -- the retry in weapon_mods.lua stack a second wrapper over the first.
 
     -- ------------------------------------------------------------------
-    -- Infinite jump: re-jump while airborne. Only triggers in Freefall so
-    -- native ground jumps and AR2's vault/climb states behave normally;
-    -- JumpRequest itself only fires on real jump input, so the idle cost
-    -- is one boolean check per press.
+    -- Infinite jump. AR2's custom input system sinks the default jump
+    -- (UserInputService.JumpRequest never fires), and the game's own
+    -- attemptJump (Client.Classes.Characters) refuses mid-air jumps by
+    -- design. So on Space/ButtonA while in Freefall we replicate
+    -- attemptJump's body ourselves: JumpPower + ChangeState(Jumping) +
+    -- the same "Character Jumped" packet a real ground jump sends, with
+    -- attemptJump's InCombat charge bookkeeping so the client-side jump
+    -- counter stays consistent with the packets the server sees.
     -- ------------------------------------------------------------------
-    UserInputService.JumpRequest:Connect(function()
+    local jumpConfig = nil
+    local function getJumpConfig()
+        if jumpConfig ~= nil then return jumpConfig end
+        local ok, cfg = pcall(function()
+            return require(game:GetService("ReplicatedFirst").Framework)
+                :require("Configs", "Character").Jump
+        end)
+        jumpConfig = (ok and type(cfg) == "table" and cfg) or false
+        return jumpConfig
+    end
+
+    local lastInfJumpAt = 0
+    if State.Connections.infJumpConn then State.Connections.infJumpConn:Disconnect() end
+    State.Connections.infJumpConn = UserInputService.InputBegan:Connect(function(input, processed)
+        if processed then return end
+        if input.KeyCode ~= Enum.KeyCode.Space
+            and input.UserInputType ~= Enum.UserInputType.ButtonA then return end
         if not globals.InfiniteJump then return end
-        local char = LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.Health > 0
-            and hum:GetState() == Enum.HumanoidStateType.Freefall then
-            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+
+        local char = getPlayerChar()
+        if not char then return end
+        local hum = char.Humanoid
+        if not hum or not char.Health or char.Health.Get == nil then return end
+        if char.Health:Get() <= 0 or char.Sitting then return end
+
+        -- Only mid-air: real ground jumps stay native, so vault/climb and
+        -- the game's own debounce behave normally.
+        if hum:GetState() ~= Enum.HumanoidStateType.Freefall then return end
+        if (char.JumpDebounce or 0) > 0 then return end
+        if os.clock() - lastInfJumpAt < 0.2 then return end
+        lastInfJumpAt = os.clock()
+
+        local cfg = getJumpConfig()
+        local jumpPower = (cfg and cfg.JumpPower) or hum.JumpPower
+        local rateLimit = (cfg and cfg.RateLimit) or 0.35
+
+        -- Mirror attemptJump's InCombat charge bookkeeping.
+        if char.InCombat then
+            char.JumpCharges = (char.JumpCharges or 0) + 1
+            char.LastJumpAt = os.clock()
         end
+        if char.JumpDebounce ~= nil then char.JumpDebounce = rateLimit end
+
+        pcall(function()
+            hum.JumpPower = jumpPower
+            hum.UseJumpPower = true
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end)
+        pcall(function() char.Animator:RunAction("Jump", "Running") end)
+        local network = Ctx.Network
+        if network then
+            pcall(function() network:Send("Character Jumped", "Running") end)
+        end
+        if char.Jumped then pcall(function() char.Jumped:Fire() end) end
     end)
 
     -- ------------------------------------------------------------------

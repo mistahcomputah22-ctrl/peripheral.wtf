@@ -3360,6 +3360,7 @@ return function(Ctx)
         NoFallDamage      = false,
         InfiniteJump      = false,
         AntiAFK           = false,
+        VehicleCombat     = false,
         ZombieFarm        = { Enabled = false, Range = 9, Interval = 0.6 },
     }
 
@@ -4968,6 +4969,8 @@ return function(Ctx)
 local shotLogEntries = {}
 local MAX_SHOT_LOG = 10
 local SHOT_LOG_LIFE = 6 -- seconds each entry stays on screen
+local SHOT_CONFIRM_WINDOW = 1.5 -- seconds to wait for the server's "Bullet Damage"
+local CONFIRM_COLOR = RGB(120, 255, 120)
 
 local function addShotLog(username, part, damage, distance, invalidated)
     local text, color
@@ -4986,6 +4989,7 @@ local function addShotLog(username, part, damage, distance, invalidated)
         text = text,
         color = color,
         expireAt = os.clock() + SHOT_LOG_LIFE,
+        confirmed = false, -- flips true when the server sends "Bullet Damage"
         drawing = nil,
     })
 
@@ -4993,6 +4997,23 @@ local function addShotLog(username, part, damage, distance, invalidated)
         local old = table.remove(shotLogEntries)
         if old.drawing then
             pcall(function() old.drawing:Destroy() end)
+        end
+    end
+end
+
+-- The game feeds inbound "Bullet Damage" (Client.Libraries.Bullets) into its
+-- damage numbers + hit feedback, so receiving it proves the hit registered
+-- server-side. Mark the newest unconfirmed entry.
+local function confirmNewestShot()
+    for _, e in ipairs(shotLogEntries) do
+        if not e.confirmed then
+            e.confirmed = true
+            if not e.invalidated then
+                e.text = e.text .. " (confirmed)"
+                e.color = CONFIRM_COLOR
+                e._text, e._color = nil, nil -- force redraw next frame
+            end
+            return
         end
     end
 end
@@ -5031,6 +5052,17 @@ local function renderShotLog()
         end
     end
 
+    -- shots the server never confirmed inside the window
+    for _, e in ipairs(shotLogEntries) do
+        if not e.confirmed and not e.invalidated
+            and now >= e.expireAt - SHOT_LOG_LIFE + SHOT_CONFIRM_WINDOW then
+            e.invalidated = true
+            e.text = "shot invalidated"
+            e.color = RGB(255, 60, 60)
+            e._text, e._color = nil, nil
+        end
+    end
+
     -- draw remaining entries; only write a property when its value changed
     for _, e in ipairs(shotLogEntries) do
         if not e.drawing then
@@ -5058,13 +5090,16 @@ local function renderShotLog()
 end
 
 local hitSound = Instance.new("Sound")
-    hitSound.SoundId = "rbxassetid://4764109000"
+    -- rbxasset built-in: loads instantly, can't be moderated (the old
+    -- rbxassetid://4764109000 asset is dead and played nothing).
+    hitSound.SoundId = "rbxasset://sounds/electronicpingshort.wav"
     hitSound.Volume  = State.hitSoundVolume
     hitSound.Parent  = workspace
 
     local function playHitSound()
         if not hitSound then return end
         hitSound.Volume = State.hitSoundVolume
+        hitSound.PlaybackSpeed = 1.15 + math.random() * 0.15
         hitSound:Play()
     end
 
@@ -5122,6 +5157,11 @@ local hitSound = Instance.new("Sound")
     -- it instead of watching Humanoid.Health (which is a decoy pinned at 100
     -- in AR2 — real health never syncs client-side).
     local localHitConn = nil
+
+    -- "Bullet Damage" listener state (declared here so cleanupHitmarker,
+    -- which is defined below, closes over the same locals).
+    local bulletDamageHooked = false
+    local bulletDamageConn = nil
 
     local function getBulletsModule()
         -- Try the direct library path first (works in AR2), then fall back to
@@ -5207,6 +5247,11 @@ local hitSound = Instance.new("Sound")
             pcall(function() localHitConn:Disconnect() end)
             localHitConn = nil
         end
+        bulletDamageHooked = false
+        if bulletDamageConn then
+            pcall(function() bulletDamageConn:Disconnect() end)
+            bulletDamageConn = nil
+        end
         for _, conn in ipairs(hitmarkerConns) do
             pcall(function() conn:Disconnect() end)
         end
@@ -5238,6 +5283,32 @@ local hitSound = Instance.new("Sound")
     if not localHitConn then
         task.delay(2, connectLocalHit)
         task.delay(5, connectLocalHit)
+    end
+
+    -- Server-confirmed hits: subscribe our own "Bullet Damage" listener on
+    -- the game's Network dispatcher (the same packet its damage numbers run
+    -- on) and confirm the newest shot-log entry with it.
+    local function connectBulletDamage()
+        if bulletDamageHooked then return end
+        local ok, network = pcall(function()
+            return require(game:GetService("ReplicatedStorage").Client.Libraries.Network)
+        end)
+        if not ok or type(network) ~= "table" then return end
+        local okAdd, result = pcall(function()
+            return network:Add("Bullet Damage", function()
+                if not hitmarkerActive then return end
+                confirmNewestShot()
+            end)
+        end)
+        if okAdd then
+            bulletDamageHooked = true
+            bulletDamageConn = result
+        end
+    end
+    connectBulletDamage()
+    if not bulletDamageHooked then
+        task.delay(2, connectBulletDamage)
+        task.delay(5, connectBulletDamage)
     end
 
     -- Render shot log every frame
@@ -5585,19 +5656,69 @@ return function(Ctx)
     -- the retry in weapon_mods.lua stack a second wrapper over the first.
 
     -- ------------------------------------------------------------------
-    -- Infinite jump: re-jump while airborne. Only triggers in Freefall so
-    -- native ground jumps and AR2's vault/climb states behave normally;
-    -- JumpRequest itself only fires on real jump input, so the idle cost
-    -- is one boolean check per press.
+    -- Infinite jump. AR2's custom input system sinks the default jump
+    -- (UserInputService.JumpRequest never fires), and the game's own
+    -- attemptJump (Client.Classes.Characters) refuses mid-air jumps by
+    -- design. So on Space/ButtonA while in Freefall we replicate
+    -- attemptJump's body ourselves: JumpPower + ChangeState(Jumping) +
+    -- the same "Character Jumped" packet a real ground jump sends, with
+    -- attemptJump's InCombat charge bookkeeping so the client-side jump
+    -- counter stays consistent with the packets the server sees.
     -- ------------------------------------------------------------------
-    UserInputService.JumpRequest:Connect(function()
+    local jumpConfig = nil
+    local function getJumpConfig()
+        if jumpConfig ~= nil then return jumpConfig end
+        local ok, cfg = pcall(function()
+            return require(game:GetService("ReplicatedFirst").Framework)
+                :require("Configs", "Character").Jump
+        end)
+        jumpConfig = (ok and type(cfg) == "table" and cfg) or false
+        return jumpConfig
+    end
+
+    local lastInfJumpAt = 0
+    if State.Connections.infJumpConn then State.Connections.infJumpConn:Disconnect() end
+    State.Connections.infJumpConn = UserInputService.InputBegan:Connect(function(input, processed)
+        if processed then return end
+        if input.KeyCode ~= Enum.KeyCode.Space
+            and input.UserInputType ~= Enum.UserInputType.ButtonA then return end
         if not globals.InfiniteJump then return end
-        local char = LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and hum.Health > 0
-            and hum:GetState() == Enum.HumanoidStateType.Freefall then
-            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+
+        local char = getPlayerChar()
+        if not char then return end
+        local hum = char.Humanoid
+        if not hum or not char.Health or char.Health.Get == nil then return end
+        if char.Health:Get() <= 0 or char.Sitting then return end
+
+        -- Only mid-air: real ground jumps stay native, so vault/climb and
+        -- the game's own debounce behave normally.
+        if hum:GetState() ~= Enum.HumanoidStateType.Freefall then return end
+        if (char.JumpDebounce or 0) > 0 then return end
+        if os.clock() - lastInfJumpAt < 0.2 then return end
+        lastInfJumpAt = os.clock()
+
+        local cfg = getJumpConfig()
+        local jumpPower = (cfg and cfg.JumpPower) or hum.JumpPower
+        local rateLimit = (cfg and cfg.RateLimit) or 0.35
+
+        -- Mirror attemptJump's InCombat charge bookkeeping.
+        if char.InCombat then
+            char.JumpCharges = (char.JumpCharges or 0) + 1
+            char.LastJumpAt = os.clock()
         end
+        if char.JumpDebounce ~= nil then char.JumpDebounce = rateLimit end
+
+        pcall(function()
+            hum.JumpPower = jumpPower
+            hum.UseJumpPower = true
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end)
+        pcall(function() char.Animator:RunAction("Jump", "Running") end)
+        local network = Ctx.Network
+        if network then
+            pcall(function() network:Send("Character Jumped", "Running") end)
+        end
+        if char.Jumped then pcall(function() char.Jumped:Fire() end) end
     end)
 
     -- ------------------------------------------------------------------
@@ -8731,12 +8852,83 @@ return function(Ctx)
         if State.allFireModes and type(applyAllFireModes) == "function" then applyAllFireModes(true) end
     end)
 
+    -- ------------------------------------------------------------------
+    -- Vehicle combat. The game's render step gates UseItem dispatch on
+    -- `not humanoid.Sitting` (Client.Classes.Characters), so while seated
+    -- EquippedItem.OnUse never runs no matter what the input flags say —
+    -- and OnReload flat-out returns on `if player.Sitting`. While seated
+    -- with a firearm equipped we run the game's own paths ourselves:
+    --   MouseButton1 -> mirror networkedItemUsage: UsingItem = true then
+    --                   item:OnUse(char) — automatic guns keep firing while
+    --                   UseItemInput stays true, semis fire once per press
+    --   R            -> flip char.Sitting off around OnReload's synchronous
+    --                   gate, restore right after (the async reload
+    --                   callbacks never re-check Sitting)
+    -- ------------------------------------------------------------------
+    local vehicleConns = nil
+    local function applyVehicleCombat(enabled)
+        State.VehicleCombat = enabled and true or false
+        if vehicleConns then
+            for _, conn in ipairs(vehicleConns) do
+                pcall(function() conn:Disconnect() end)
+            end
+            vehicleConns = nil
+        end
+        if not enabled then return end
+
+        local UIS = game:GetService("UserInputService")
+        vehicleConns = {}
+
+        local function getVehicleFirearm()
+            if not State.VehicleCombat then return nil, nil end
+            local char = getPlayerChar()
+            if not char or not char.Sitting or not char.EquippedItem then return nil, nil end
+            local item = char.EquippedItem
+            if item.Type ~= "Firearm" then return nil, nil end
+            return char, item
+        end
+
+        -- Fire
+        table.insert(vehicleConns, UIS.InputBegan:Connect(function(input, processed)
+            if processed then return end
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+            local char, item = getVehicleFirearm()
+            if not char then return end
+
+            char.UseItemInput = true
+            if char.UsingItem then return end -- an OnUse loop is already running
+            char.UsingItem = true
+            task.spawn(function()
+                pcall(function() item:OnUse(char) end)
+                char.UsingItem = false
+            end)
+        end))
+        table.insert(vehicleConns, UIS.InputEnded:Connect(function(input)
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+            local char = getPlayerChar()
+            if char then char.UseItemInput = false end
+        end))
+
+        -- Reload (Sitting-bypass shim around OnReload's synchronous gate)
+        table.insert(vehicleConns, UIS.InputBegan:Connect(function(input, processed)
+            if processed then return end
+            if input.KeyCode ~= Enum.KeyCode.R then return end
+            local char, item = getVehicleFirearm()
+            if not char or type(item.OnReload) ~= "function" then return end
+            local wasSitting = char.Sitting
+            char.Sitting = false
+            pcall(item.OnReload, item, char, nil)
+            char.Sitting = wasSitting
+        end))
+    end
+
     Combat.hookReload         = hookReload
     Combat.applyAllFireModes  = applyAllFireModes
     Combat.applyNoSpread      = applyNoSpread
     Combat.applyNoMuzzleFlash = applyNoMuzzleFlash
     Combat.applyEquipAnywhere = applyEquipAnywhere
     Combat.restoreEquipAnywhere = restoreEquipAnywhere
+    Combat.applyVehicleCombat = applyVehicleCombat
 end
 
 ]=],
@@ -11152,6 +11344,9 @@ return function(Ctx)
         end)
         addToggle(WepMods, "EquipAnywhere", "Equip in Vehicle", State.equipAnywhere, function(v)
             if Combat.applyEquipAnywhere then Combat.applyEquipAnywhere(v) end
+        end)
+        addToggle(WepMods, "VehicleCombat", "Shoot/Reload in Vehicle", globals.VehicleCombat, function(v)
+            if Combat.applyVehicleCombat then Combat.applyVehicleCombat(v) end
         end)
 
         local MeleeSec = col2:AddSection("Melee")
