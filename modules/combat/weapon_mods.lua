@@ -535,8 +535,21 @@ return function(Ctx)
             if not State.equipAnywhere then return nil, nil end
             local char = getPlayerChar()
             if not char or not char.Sitting or not char.EquippedItem then return nil, nil end
+            -- EquippedItem can be a wrapper whose Type only exists on the
+            -- inner item table; check both levels. FireConfig is a firearm-
+            -- only field, so it's a valid fallback identifier.
             local item = char.EquippedItem
-            if item.Type ~= "Firearm" then return nil, nil end
+            local inner = unwrapItem(item)
+            local it  = type(item)  == "table" and item  or nil
+            local inr = type(inner) == "table" and inner or nil
+            local t = (inr and inr.Type) or (it and it.Type)
+            if t ~= "Firearm"
+                and not ((inr and inr.FireConfig) or (it and it.FireConfig)) then
+                return nil, nil
+            end
+            -- Return the wrapper, not the inner: stripReloadSitting installs
+            -- its Sitting-flip on the wrapper chain, so dispatch must go
+            -- through it.
             return char, item
         end
 
@@ -568,9 +581,19 @@ return function(Ctx)
             local char, item = getVehicleFirearm()
             if not char or type(item.OnReload) ~= "function" then return end
             stripReloadSitting(item)
+            -- OnReload's third arg is the item data the game's caller passes
+            -- in; source it from the item table when it exposes one.
+            local itemData
+            local inner = unwrapItem(item)
+            for _, src in ipairs({ item, inner }) do
+                if type(src) == "table" then
+                    itemData = src.Data or src.ItemData or src.itemData
+                    if itemData ~= nil then break end
+                end
+            end
             local wasSitting = char.Sitting
             char.Sitting = false
-            pcall(item.OnReload, item, char, nil)
+            pcall(item.OnReload, item, char, itemData)
             char.Sitting = wasSitting
         end))
     end

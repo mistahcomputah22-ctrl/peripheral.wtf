@@ -5110,6 +5110,48 @@ end
 
 local logHidden = false
 
+-- Anchor the log below the game's actual chat box. PlayerGui.Chat's message
+-- window sits at ~16,10 and its input TextBox at ~15,212 (bottom ≈ 237), but
+-- layout can shift, so read it live and fall back to a sane constant if the
+-- chat GUI ever moves or disappears.
+local chatGuiCache = nil
+local function getChatBottomY()
+    if not chatGuiCache then
+        local ok, pg = pcall(function() return LocalPlayer:FindFirstChildOfClass("PlayerGui") end)
+        chatGuiCache = (ok and pg and pg:FindFirstChild("Chat")) or false
+    end
+    local chat = chatGuiCache
+    if not chat then return 245 end
+    if not chat.Parent then -- chat GUI was destroyed; re-find it next frame
+        chatGuiCache = nil
+        return 245
+    end
+
+    local bottom
+    local okP, pos, size = pcall(function()
+        local box = chat:FindFirstChild("TextBox")
+            or chat:FindFirstChild("ScrollingFrame")
+        if not box then
+            for _, v in ipairs(chat:GetChildren()) do
+                if v:IsA("ScrollingFrame") then box = v break end
+            end
+        end
+        if not box then return nil end
+        return box.AbsolutePosition, box.AbsoluteSize
+    end)
+    if okP and pos then
+        bottom = pos.Y + size.Y
+        if chat:FindFirstChild("ScrollingFrame") and chat:FindFirstChild("TextBox") then
+            local okT, tpos, tsize = pcall(function()
+                return chat.TextBox.AbsolutePosition, chat.TextBox.AbsoluteSize
+            end)
+            if okT and tpos then bottom = math.max(bottom, tpos.Y + tsize.Y) end
+        end
+    end
+    if not bottom then return 245 end
+    return math.max(90, bottom + 10)
+end
+
 local function renderShotLog()
     if not globals.ShotLogEnabled then
         -- One hide pass, then coast: no per-frame work while the log is off.
@@ -5127,7 +5169,7 @@ local function renderShotLog()
     logHidden = false
 
     local now = os.clock()
-    local y = 95 -- start below typical chat position
+    local y = getChatBottomY()
 
     -- expire old entries
     local i = 1
@@ -5771,7 +5813,7 @@ return function(Ctx)
     State.Connections.infJumpConn = UserInputService.InputBegan:Connect(function(input, processed)
         if processed then return end
         if input.KeyCode ~= Enum.KeyCode.Space
-            and input.UserInputType ~= Enum.UserInputType.ButtonA then return end
+            and input.KeyCode ~= Enum.KeyCode.ButtonA then return end
         if not globals.InfiniteJump then return end
 
         local char = getPlayerChar()
@@ -9003,8 +9045,21 @@ return function(Ctx)
             if not State.equipAnywhere then return nil, nil end
             local char = getPlayerChar()
             if not char or not char.Sitting or not char.EquippedItem then return nil, nil end
+            -- EquippedItem can be a wrapper whose Type only exists on the
+            -- inner item table; check both levels. FireConfig is a firearm-
+            -- only field, so it's a valid fallback identifier.
             local item = char.EquippedItem
-            if item.Type ~= "Firearm" then return nil, nil end
+            local inner = unwrapItem(item)
+            local it  = type(item)  == "table" and item  or nil
+            local inr = type(inner) == "table" and inner or nil
+            local t = (inr and inr.Type) or (it and it.Type)
+            if t ~= "Firearm"
+                and not ((inr and inr.FireConfig) or (it and it.FireConfig)) then
+                return nil, nil
+            end
+            -- Return the wrapper, not the inner: stripReloadSitting installs
+            -- its Sitting-flip on the wrapper chain, so dispatch must go
+            -- through it.
             return char, item
         end
 
@@ -9036,9 +9091,19 @@ return function(Ctx)
             local char, item = getVehicleFirearm()
             if not char or type(item.OnReload) ~= "function" then return end
             stripReloadSitting(item)
+            -- OnReload's third arg is the item data the game's caller passes
+            -- in; source it from the item table when it exposes one.
+            local itemData
+            local inner = unwrapItem(item)
+            for _, src in ipairs({ item, inner }) do
+                if type(src) == "table" then
+                    itemData = src.Data or src.ItemData or src.itemData
+                    if itemData ~= nil then break end
+                end
+            end
             local wasSitting = char.Sitting
             char.Sitting = false
-            pcall(item.OnReload, item, char, nil)
+            pcall(item.OnReload, item, char, itemData)
             char.Sitting = wasSitting
         end))
     end

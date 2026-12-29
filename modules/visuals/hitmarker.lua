@@ -97,6 +97,48 @@ end
 
 local logHidden = false
 
+-- Anchor the log below the game's actual chat box. PlayerGui.Chat's message
+-- window sits at ~16,10 and its input TextBox at ~15,212 (bottom ≈ 237), but
+-- layout can shift, so read it live and fall back to a sane constant if the
+-- chat GUI ever moves or disappears.
+local chatGuiCache = nil
+local function getChatBottomY()
+    if not chatGuiCache then
+        local ok, pg = pcall(function() return LocalPlayer:FindFirstChildOfClass("PlayerGui") end)
+        chatGuiCache = (ok and pg and pg:FindFirstChild("Chat")) or false
+    end
+    local chat = chatGuiCache
+    if not chat then return 245 end
+    if not chat.Parent then -- chat GUI was destroyed; re-find it next frame
+        chatGuiCache = nil
+        return 245
+    end
+
+    local bottom
+    local okP, pos, size = pcall(function()
+        local box = chat:FindFirstChild("TextBox")
+            or chat:FindFirstChild("ScrollingFrame")
+        if not box then
+            for _, v in ipairs(chat:GetChildren()) do
+                if v:IsA("ScrollingFrame") then box = v break end
+            end
+        end
+        if not box then return nil end
+        return box.AbsolutePosition, box.AbsoluteSize
+    end)
+    if okP and pos then
+        bottom = pos.Y + size.Y
+        if chat:FindFirstChild("ScrollingFrame") and chat:FindFirstChild("TextBox") then
+            local okT, tpos, tsize = pcall(function()
+                return chat.TextBox.AbsolutePosition, chat.TextBox.AbsoluteSize
+            end)
+            if okT and tpos then bottom = math.max(bottom, tpos.Y + tsize.Y) end
+        end
+    end
+    if not bottom then return 245 end
+    return math.max(90, bottom + 10)
+end
+
 local function renderShotLog()
     if not globals.ShotLogEnabled then
         -- One hide pass, then coast: no per-frame work while the log is off.
@@ -114,7 +156,7 @@ local function renderShotLog()
     logHidden = false
 
     local now = os.clock()
-    local y = 95 -- start below typical chat position
+    local y = getChatBottomY()
 
     -- expire old entries
     local i = 1

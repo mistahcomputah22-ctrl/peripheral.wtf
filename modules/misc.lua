@@ -358,7 +358,7 @@ return function(Ctx)
     State.Connections.infJumpConn = UserInputService.InputBegan:Connect(function(input, processed)
         if processed then return end
         if input.KeyCode ~= Enum.KeyCode.Space
-            and input.UserInputType ~= Enum.UserInputType.ButtonA then return end
+            and input.KeyCode ~= Enum.KeyCode.ButtonA then return end
         if not globals.InfiniteJump then return end
 
         local char = getPlayerChar()
