@@ -6354,15 +6354,21 @@ return function(Ctx)
             end
 
             -- Vertical: MoveVector.Z with INVERTED sign (game uses Z * -1)
-            -- Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25
-            -- Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25
+            -- Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25  (character moves up)
+            -- Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25  (character moves down)
             local moveZ_Ladder = 0
             if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = -MOVE_Z_FOR_25 end
             if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = MOVE_Z_FOR_25 end
 
             charWrapper.MoveVector = V3(0, 0, moveZ_Ladder)
 
-            -- Move fake ClimbPart horizontally at 25 studs/s (vertical is handled by MoveVector.Z)
+            -- Move fake ClimbPart to match character movement.
+            -- Horizontal: moves the ParkourAlign target, game pulls character along.
+            -- Vertical:   moves the ClimbPart up/down with the character so relative_Y
+            --             stays constant -- this prevents the bounds dismount
+            --             (ladderDismountTop/ladderDismount) from ever triggering.
+            --             Moving ClimbPart vertically does NOT add extra speed:
+            --             the game's value = relative_Y + v3*dt*pos*0.7 cancels it out.
             if fakeClimbPart and fakeClimbPart.Parent then
                 local horizMag = msqrt(moveX * moveX + moveZ * moveZ)
                 if horizMag > 0 then
@@ -6370,9 +6376,13 @@ return function(Ctx)
                     moveZ = moveZ / horizMag
                 end
 
-                local horizMove = V3(moveX * 25, 0, moveZ * 25) * dt
-                if horizMove.Magnitude > 0 then
-                    fakeClimbPart.CFrame = fakeClimbPart.CFrame + horizMove
+                local vertMove = 0
+                if UserInputService:IsKeyDown(KC_SPACE) then vertMove = 25 * dt end   -- ClimbPart up
+                if UserInputService:IsKeyDown(KC_LCTRL) then vertMove = -25 * dt end  -- ClimbPart down
+
+                local totalMove = V3(moveX * 25, vertMove, moveZ * 25) * dt
+                if totalMove.Magnitude > 0 then
+                    fakeClimbPart.CFrame = fakeClimbPart.CFrame + totalMove
                 end
             end
         end)
