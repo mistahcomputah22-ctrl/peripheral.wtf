@@ -6292,7 +6292,8 @@ return function(Ctx)
                 return
             end
 
-            -- Input: set MoveVector so game's characterPhysicsStep drives ParkourAlign
+            -- Input: MoveVector.Z controls vertical on ladder (game uses Z * -1)
+            -- Horizontal: we move fake ClimbPart, game's ParkourAlign follows
             local cam = Services.Camera
             local noTextBox = not UserInputService:GetFocusedTextBox()
 
@@ -6316,15 +6317,16 @@ return function(Ctx)
                 local moveX, moveZ = 0, 0
                 if hMag > 0 then moveX = hx / hMag; moveZ = hz / hMag end
 
-                local moveY = 0
-                if UserInputService:IsKeyDown(KC_SPACE) then moveY = 1 end
-                if UserInputService:IsKeyDown(KC_LCTRL) then moveY = -1 end
+                local moveZ_Ladder = 0  -- Game uses MoveVector.Z for vertical (Space/Ctrl)
+                if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = 1 end
+                if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = -1 end
 
-                -- Set MoveVector on character wrapper - game's physics reads this
-                -- MoveVector.Z = forward/back on ladder, Y = up/down
-                charWrapper.MoveVector = V3(moveX * 25, moveY * 25, moveZ * 25)
+                -- Game's climbing: vertical speed = MoveVector.Z * climbSpeed * 0.7
+                -- We set MoveVector.Z for vertical, X/Y are ignored for ladder
+                charWrapper.MoveVector = V3(0, 0, moveZ_Ladder)
 
-                -- Also move fake ladder ClimbPart horizontally so game recalculates target position
+                -- Move fake ClimbPart horizontally - game's physics moves character to follow
+                -- Speed: 25 studs/s horizontal
                 if fakeClimbPart and fakeClimbPart.Parent then
                     local horizMove = V3(moveX * 25, 0, moveZ * 25) * dt
                     if horizMove.Magnitude > 0 then
