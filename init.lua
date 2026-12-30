@@ -6070,9 +6070,15 @@ end
 -- Key insight from game's characterPhysicsStep (ReplicatedStorage.Client.Classes.Characters):
 --   local value = CFrame_3:toObjectSpace(rootPart.CFrame).Y + v3 * dt * position * 0.7
 --   where v3 = MoveVector.Z * -1, position = MoveSpeedSpring:GetPosition() (~16)
--- Moving the ClimbPart vertically does NOTHING -- the game compensates by computing
--- relative position. Only MoveVector.Z moves the character vertically.
--- Max natural speed: 1 * 16 * 0.7 = 11.2 studs/s. For 25 studs/s, MoveVector.Z ~ -2.23.
+--   target = CFrame_3 * CFrame.new(0, clamp(value, -v2.Y + 2, v2.Y + 1), ...)
+--
+-- We move the ClimbPart vertically WITH the character (at CLIMB_SPEED studs/s) so that
+-- relative_Y stays constant and the bounds dismount (ladderDismountTop/ladderDismount)
+-- never triggers. MoveVector.Z is set to 0 for vertical climbing because:
+--   (a) combining MoveVector.Z with ClimbPart vertical movement causes double movement
+--       (~50 studs/s) -> overshoot -> AlignPosition pulls back -> rubberbanding
+--   (b) with MoveVector.Z = 0, value = relative_Y (constant), target follows ClimbPart
+--       position exactly, AlignPosition pulls character along smoothly at full speed
 --
 -- Horizontal movement works by moving the ClimbPart -- the game's ParkourAlign target
 -- follows the ClimbPart's X/Z position.
@@ -6109,10 +6115,9 @@ return function(Ctx)
     local KC_SPACE = Enum.KeyCode.Space
     local KC_LCTRL = Enum.KeyCode.LeftControl
 
-    -- Climb speed: 25 studs/s. Game formula: speed = |MoveVector.Z| * position * 0.7
-    -- With position = 16: |MoveVector.Z| = 25 / (16 * 0.7) = 2.232...
+    -- Climb speed: 25 studs/s. We move the ClimbPart at this speed vertically;
+    -- MoveVector.Z is 0 so there's no double-movement rubberbanding.
     local CLIMB_SPEED = 25
-    local MOVE_Z_FOR_25 = CLIMB_SPEED / (16 * 0.7)  -- ~2.232
 
     -- Get the game's character wrapper and Characters class
     local function getCharWrapper()
@@ -6186,6 +6191,105 @@ return function(Ctx)
         fakeClimbPart = nil
         isMounted = false
         mountCompleted = false
+    end
+
+    -- Stepped: runs on the same phase as the game's characterPhysicsStep.
+    -- Moving the ClimbPart here keeps it synced with the game's parkour alignment,
+    -- eliminating the one-frame desync that caused rubberbanding.
+    --
+    -- Vertical movement: move ClimbPart vertically with the character.
+    --   Space (UP)    -> ClimbPart moves up at CLIMB_SPEED studs/s
+    --   Ctrl (DOWN)   -> ClimbPart moves down at CLIMB_SPEED studs/s
+    --   MoveVector.Z is set to 0 because combining it with ClimbPart movement
+    --   causes double movement -> overshoot -> rubberbanding.
+    -- Horizontal movement: move fake ClimbPart, game's ParkourAlign follows.
+    local function startWatchers(hrp)
+        steppedConn = RunService.Stepped:Connect(function(_, dt)
+            if not globals.Fly.Enabled then
+                if isMounted then restore() end
+                return
+            end
+
+            if not isMounted then
+                mountLadder(hrp)
+                return
+            end
+
+            if not mountCompleted then return end
+
+            local _, _, hrp = getCharacter()
+            if not hrp then return end
+
+            -- Refresh character wrapper if lost
+            if not charWrapper or not charWrapper.Parent then
+                charWrapper = getCharWrapper()
+                if not charWrapper then
+                    restore()
+                    return
+                end
+            end
+
+            -- Auto-recover if climbing state lost
+            if not charWrapper.Climbing then
+                isMounted = false
+                mountCompleted = false
+                mountLadder(hrp)
+                return
+            end
+
+            -- Input
+            local cam = Services.Camera
+            local noTextBox = not UserInputService:GetFocusedTextBox()
+
+            local moveX, moveZ = 0, 0
+            if cam and noTextBox then
+                local camCF = cam.CFrame
+                local look = camCF.LookVector
+                local right = camCF.RightVector
+
+                local fwd = V3(look.X, 0, look.Z)
+                local rgt = V3(right.X, 0, right.Z)
+                if fwd.Magnitude > 0 then fwd = fwd.Unit end
+                if rgt.Magnitude > 0 then rgt = rgt.Unit end
+
+                local hx, hz = 0, 0
+                if UserInputService:IsKeyDown(KC_W) then hx += fwd.X; hz += fwd.Z end
+                if UserInputService:IsKeyDown(KC_S) then hx -= fwd.X; hz -= fwd.Z end
+                if UserInputService:IsKeyDown(KC_D) then hx += rgt.X; hz += rgt.Z end
+                if UserInputService:IsKeyDown(KC_A) then hx -= rgt.X; hz -= rgt.Z end
+
+                local hMag = msqrt(hx * hx + hz * hz)
+                if hMag > 0 then moveX = hx / hMag; moveZ = hz / hMag end
+            end
+
+            -- Vertical: ClimbPart movement only (MoveVector.Z = 0 to avoid double movement)
+            -- Space (UP)    -> ClimbPart moves up at CLIMB_SPEED studs/s
+            -- Ctrl (DOWN)   -> ClimbPart moves down at CLIMB_SPEED studs/s
+            -- MoveVector.Z = 0 means v3 = 0 in game formula, so value = relative_Y (constant)
+            -- target follows ClimbPart position exactly, no overshoot, no rubberbanding.
+            charWrapper.MoveVector = V3(0, 0, 0)
+
+            -- Move fake ClimbPart to match character movement.
+            -- Horizontal: moves the ParkourAlign target, game pulls character along.
+            -- Vertical:   moves the ClimbPart up/down with the character so relative_Y
+            --             stays constant -- prevents bounds dismount from ever triggering.
+            if fakeClimbPart and fakeClimbPart.Parent then
+                local horizMag = msqrt(moveX * moveX + moveZ * moveZ)
+                if horizMag > 0 then
+                    moveX = moveX / horizMag
+                    moveZ = moveZ / horizMag
+                end
+
+                local vertMove = 0
+                if UserInputService:IsKeyDown(KC_SPACE) then vertMove = CLIMB_SPEED * dt end   -- ClimbPart up
+                if UserInputService:IsKeyDown(KC_LCTRL) then vertMove = -CLIMB_SPEED * dt end  -- ClimbPart down
+
+                local totalMove = V3(moveX * CLIMB_SPEED, vertMove, moveZ * CLIMB_SPEED) * dt
+                if totalMove.Magnitude > 0 then
+                    fakeClimbPart.CFrame = fakeClimbPart.CFrame + totalMove
+                end
+            end
+        end)
     end
 
     local function waitForMountComplete()
@@ -6285,107 +6389,6 @@ return function(Ctx)
         charWrapper = nil
         CharactersClass = nil
         savedEquippedItem = nil
-    end
-
-    local function startWatchers(hrp)
-        -- Stepped: runs on the same phase as the game's characterPhysicsStep.
-        -- Moving the ClimbPart here keeps it synced with the game's parkour alignment,
-        -- eliminating the one-frame desync that caused rubberbanding.
-        --
-        -- Vertical movement: use MoveVector.Z (NOT ClimbPart movement -- game compensates).
-        --   Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25  (~ -2.232 for 25 studs/s)
-        --   Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25  (~  2.232)
-        -- Horizontal movement: move fake ClimbPart, game's ParkourAlign follows.
-        steppedConn = RunService.Stepped:Connect(function(_, dt)
-            if not globals.Fly.Enabled then
-                if isMounted then restore() end
-                return
-            end
-
-            if not isMounted then
-                mountLadder(hrp)
-                return
-            end
-
-            if not mountCompleted then return end
-
-            local _, _, hrp = getCharacter()
-            if not hrp then return end
-
-            -- Refresh character wrapper if lost
-            if not charWrapper or not charWrapper.Parent then
-                charWrapper = getCharWrapper()
-                if not charWrapper then
-                    restore()
-                    return
-                end
-            end
-
-            -- Auto-recover if climbing state lost
-            if not charWrapper.Climbing then
-                mountCompleted = false
-                mountLadder(hrp)
-                return
-            end
-
-            -- Input
-            local cam = Services.Camera
-            local noTextBox = not UserInputService:GetFocusedTextBox()
-
-            local moveX, moveZ = 0, 0
-            if cam and noTextBox then
-                local camCF = cam.CFrame
-                local look = camCF.LookVector
-                local right = camCF.RightVector
-
-                local fwd = V3(look.X, 0, look.Z)
-                local rgt = V3(right.X, 0, right.Z)
-                if fwd.Magnitude > 0 then fwd = fwd.Unit end
-                if rgt.Magnitude > 0 then rgt = rgt.Unit end
-
-                local hx, hz = 0, 0
-                if UserInputService:IsKeyDown(KC_W) then hx += fwd.X; hz += fwd.Z end
-                if UserInputService:IsKeyDown(KC_S) then hx -= fwd.X; hz -= fwd.Z end
-                if UserInputService:IsKeyDown(KC_D) then hx += rgt.X; hz += rgt.Z end
-                if UserInputService:IsKeyDown(KC_A) then hx -= rgt.X; hz -= rgt.Z end
-
-                local hMag = msqrt(hx * hx + hz * hz)
-                if hMag > 0 then moveX = hx / hMag; moveZ = hz / hMag end
-            end
-
-            -- Vertical: MoveVector.Z with INVERTED sign (game uses Z * -1)
-            -- Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25  (character moves up)
-            -- Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25  (character moves down)
-            local moveZ_Ladder = 0
-            if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = -MOVE_Z_FOR_25 end
-            if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = MOVE_Z_FOR_25 end
-
-            charWrapper.MoveVector = V3(0, 0, moveZ_Ladder)
-
-            -- Move fake ClimbPart to match character movement.
-            -- Horizontal: moves the ParkourAlign target, game pulls character along.
-            -- Vertical:   moves the ClimbPart up/down with the character so relative_Y
-            --             stays constant -- this prevents the bounds dismount
-            --             (ladderDismountTop/ladderDismount) from ever triggering.
-            --             Moving ClimbPart vertically does NOT add extra speed:
-            --             the game's value = relative_Y + v3*dt*pos*0.7 cancels it out.
-            if fakeClimbPart and fakeClimbPart.Parent then
-                local horizMag = msqrt(moveX * moveX + moveZ * moveZ)
-                if horizMag > 0 then
-                    moveX = moveX / horizMag
-                    moveZ = moveZ / horizMag
-                end
-
-                local vertMove = 0
-                if UserInputService:IsKeyDown(KC_SPACE) then vertMove = 25 * dt end   -- ClimbPart up
-                if UserInputService:IsKeyDown(KC_LCTRL) then vertMove = -25 * dt end  -- ClimbPart down
-
-                local totalMove = V3(moveX * 25, vertMove, moveZ * 25) * dt
-                if totalMove.Magnitude > 0 then
-                    fakeClimbPart.CFrame = fakeClimbPart.CFrame + totalMove
-                end
-            end
-        end)
     end
 
     local function enableOnChar(char)
