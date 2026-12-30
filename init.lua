@@ -6066,7 +6066,16 @@ end
 
 -- AR2 ladder fly: invisible climbable part + game's climbing system with auto-recovery.
 -- Preserves equipped weapon (prevents auto-unequip on mount).
--- Moves the fake ClimbPart on Stepped (synced with game's characterPhysicsStep) to avoid rubberbanding.
+--
+-- Key insight from game's characterPhysicsStep (ReplicatedStorage.Client.Classes.Characters):
+--   local value = CFrame_3:toObjectSpace(rootPart.CFrame).Y + v3 * dt * position * 0.7
+--   where v3 = MoveVector.Z * -1, position = MoveSpeedSpring:GetPosition() (~16)
+-- Moving the ClimbPart vertically does NOTHING -- the game compensates by computing
+-- relative position. Only MoveVector.Z moves the character vertically.
+-- Max natural speed: 1 * 16 * 0.7 = 11.2 studs/s. For 25 studs/s, MoveVector.Z ~ -2.23.
+--
+-- Horizontal movement works by moving the ClimbPart -- the game's ParkourAlign target
+-- follows the ClimbPart's X/Z position.
 
 return function(Ctx)
     local Services         = Ctx.Services
@@ -6099,6 +6108,11 @@ return function(Ctx)
     local KC_A     = Enum.KeyCode.A
     local KC_SPACE = Enum.KeyCode.Space
     local KC_LCTRL = Enum.KeyCode.LeftControl
+
+    -- Climb speed: 25 studs/s. Game formula: speed = |MoveVector.Z| * position * 0.7
+    -- With position = 16: |MoveVector.Z| = 25 / (16 * 0.7) = 2.232...
+    local CLIMB_SPEED = 25
+    local MOVE_Z_FOR_25 = CLIMB_SPEED / (16 * 0.7)  -- ~2.232
 
     -- Get the game's character wrapper and Characters class
     local function getCharWrapper()
@@ -6139,8 +6153,8 @@ return function(Ctx)
     local function createFakeLadder()
         if fakeClimbPart and fakeClimbPart.Parent then return end
 
-        -- Match real ladder dimensions: width 3.1, height 22.5 per segment, depth 0.7
-        -- We keep it very tall so vertical dismount bounds are never hit.
+        -- Match real ladder dimensions: width 3.1, depth 0.7 (from observed ClimbAnchors)
+        -- Height 1000 so vertical dismount bounds are never hit.
         fakeClimbPart = Instance.new("Part")
         fakeClimbPart.Name = "FakeLadderClimbPart"
         fakeClimbPart.Size = V3(3.1, 1000, 0.7)
@@ -6274,9 +6288,14 @@ return function(Ctx)
     end
 
     local function startWatchers(hrp)
-        -- Stepped: runs before the game's characterPhysicsStep (which also runs on Stepped).
+        -- Stepped: runs on the same phase as the game's characterPhysicsStep.
         -- Moving the ClimbPart here keeps it synced with the game's parkour alignment,
-        -- eliminating the one-frame desync that caused rubberbanding when we ran on Heartbeat.
+        -- eliminating the one-frame desync that caused rubberbanding.
+        --
+        -- Vertical movement: use MoveVector.Z (NOT ClimbPart movement -- game compensates).
+        --   Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25  (~ -2.232 for 25 studs/s)
+        --   Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25  (~  2.232)
+        -- Horizontal movement: move fake ClimbPart, game's ParkourAlign follows.
         steppedConn = RunService.Stepped:Connect(function(_, dt)
             if not globals.Fly.Enabled then
                 if isMounted then restore() end
@@ -6309,14 +6328,11 @@ return function(Ctx)
                 return
             end
 
-            -- Input:
-            -- - Horizontal (WASD): move fake ClimbPart, game's ParkourAlign follows
-            -- - Vertical (Space/Ctrl): move fake ClimbPart vertically at 25 studs/s
-            --   MoveVector.Z = 0 so the game doesn't add its own vertical movement on top.
+            -- Input
             local cam = Services.Camera
             local noTextBox = not UserInputService:GetFocusedTextBox()
 
-            local moveX, moveZ, moveY = 0, 0, 0
+            local moveX, moveZ = 0, 0
             if cam and noTextBox then
                 local camCF = cam.CFrame
                 local look = camCF.LookVector
@@ -6337,25 +6353,26 @@ return function(Ctx)
                 if hMag > 0 then moveX = hx / hMag; moveZ = hz / hMag end
             end
 
-            -- Space = up (-1), Ctrl = down (1)
-            if UserInputService:IsKeyDown(KC_SPACE) then moveY = -1 end
-            if UserInputService:IsKeyDown(KC_LCTRL) then moveY = 1 end
+            -- Vertical: MoveVector.Z with INVERTED sign (game uses Z * -1)
+            -- Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25
+            -- Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25
+            local moveZ_Ladder = 0
+            if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = -MOVE_Z_FOR_25 end
+            if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = MOVE_Z_FOR_25 end
 
-            -- Zero out MoveVector so the game doesn't fight our ClimbPart movement
-            charWrapper.MoveVector = V3(0, 0, 0)
+            charWrapper.MoveVector = V3(0, 0, moveZ_Ladder)
 
-            -- Move fake ClimbPart at 25 studs/s (combined horizontal + vertical)
+            -- Move fake ClimbPart horizontally at 25 studs/s (vertical is handled by MoveVector.Z)
             if fakeClimbPart and fakeClimbPart.Parent then
-                local totalMag = msqrt(moveX * moveX + moveZ * moveZ + moveY * moveY)
-                if totalMag > 0 then
-                    moveX = moveX / totalMag
-                    moveZ = moveZ / totalMag
-                    moveY = moveY / totalMag
+                local horizMag = msqrt(moveX * moveX + moveZ * moveZ)
+                if horizMag > 0 then
+                    moveX = moveX / horizMag
+                    moveZ = moveZ / horizMag
                 end
 
-                local move = V3(moveX * 25, moveY * 25, moveZ * 25) * dt
-                if move.Magnitude > 0 then
-                    fakeClimbPart.CFrame = fakeClimbPart.CFrame + move
+                local horizMove = V3(moveX * 25, 0, moveZ * 25) * dt
+                if horizMove.Magnitude > 0 then
+                    fakeClimbPart.CFrame = fakeClimbPart.CFrame + horizMove
                 end
             end
         end)
