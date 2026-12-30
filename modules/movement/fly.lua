@@ -9,13 +9,15 @@
 --   where v3 = MoveVector.Z * -1, position = MoveSpeedSpring:GetPosition() (~16)
 --   target = CFrame_3 * CFrame.new(0, clamp(value, -v2.Y + 2, v2.Y + 1), ...)
 --
--- We move the ClimbPart vertically WITH the character (at CLIMB_SPEED studs/s) so that
--- relative_Y stays constant and the bounds dismount (ladderDismountTop/ladderDismount)
--- never triggers. MoveVector.Z is set to 0 for vertical climbing because:
---   (a) combining MoveVector.Z with ClimbPart vertical movement causes double movement
---       (~50 studs/s) -> overshoot -> AlignPosition pulls back -> rubberbanding
---   (b) with MoveVector.Z = 0, value = relative_Y (constant), target follows ClimbPart
---       position exactly, AlignPosition pulls character along smoothly at full speed
+-- How vertical movement works (both mechanisms together, perfectly synced on Stepped):
+--   1. MoveVector.Z = ±MOVE_Z_FOR_25 drives character up/down at 25 studs/s via game formula.
+--      Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25  (v3 = +MOVE_Z_FOR_25, char moves up)
+--      Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25  (v3 = -MOVE_Z_FOR_25, char moves down)
+--   2. ClimbPart moves vertically with the character at the same speed, keeping relative_Y
+--      constant so the bounds dismount (ladderDismountTop/ladderDismount) never triggers.
+--      With both active: value stays constant (relative_Y change from ClimbPart movement
+--      exactly cancels the v3*dt*pos*0.7 term), target = character + 25*dt, character follows.
+--      No double movement: the two effects combine to exactly 25 studs/s, not 50.
 --
 -- Horizontal movement works by moving the ClimbPart -- the game's ParkourAlign target
 -- follows the ClimbPart's X/Z position.
@@ -52,9 +54,10 @@ return function(Ctx)
     local KC_SPACE = Enum.KeyCode.Space
     local KC_LCTRL = Enum.KeyCode.LeftControl
 
-    -- Climb speed: 25 studs/s. We move the ClimbPart at this speed vertically;
-    -- MoveVector.Z is 0 so there's no double-movement rubberbanding.
+    -- Climb speed: 25 studs/s.
+    -- MoveVector.Z needed for 25 studs/s: 25 / (16 * 0.7) = 2.232...
     local CLIMB_SPEED = 25
+    local MOVE_Z_FOR_25 = CLIMB_SPEED / (16 * 0.7)  -- ~2.232
 
     -- Get the game's character wrapper and Characters class
     local function getCharWrapper()
@@ -134,12 +137,11 @@ return function(Ctx)
     -- Moving the ClimbPart here keeps it synced with the game's parkour alignment,
     -- eliminating the one-frame desync that caused rubberbanding.
     --
-    -- Vertical movement: move ClimbPart vertically with the character.
-    --   Space (UP)    -> ClimbPart moves up at CLIMB_SPEED studs/s
-    --   Ctrl (DOWN)   -> ClimbPart moves down at CLIMB_SPEED studs/s
-    --   MoveVector.Z is set to 0 because combining it with ClimbPart movement
-    --   causes double movement -> overshoot -> rubberbanding.
-    -- Horizontal movement: move fake ClimbPart, game's ParkourAlign follows.
+    -- Vertical: MoveVector.Z drives character up/down at 25 studs/s (game formula).
+    --   ClimbPart moves vertically with character to keep relative_Y constant
+    --   (prevents bounds dismount). vertMove = CLIMB_SPEED (studs/s), multiplied by dt
+    --   once in totalMove -- NOT twice (that was the bug causing 25*dt² movement).
+    -- Horizontal: move fake ClimbPart, game's ParkourAlign follows.
     local function startWatchers(hrp)
         steppedConn = RunService.Stepped:Connect(function(_, dt)
             if not globals.Fly.Enabled then
@@ -199,17 +201,22 @@ return function(Ctx)
                 if hMag > 0 then moveX = hx / hMag; moveZ = hz / hMag end
             end
 
-            -- Vertical: ClimbPart movement only (MoveVector.Z = 0 to avoid double movement)
-            -- Space (UP)    -> ClimbPart moves up at CLIMB_SPEED studs/s
-            -- Ctrl (DOWN)   -> ClimbPart moves down at CLIMB_SPEED studs/s
-            -- MoveVector.Z = 0 means v3 = 0 in game formula, so value = relative_Y (constant)
-            -- target follows ClimbPart position exactly, no overshoot, no rubberbanding.
-            charWrapper.MoveVector = V3(0, 0, 0)
+            -- Vertical: MoveVector.Z drives movement via game formula (v3 * dt * pos * 0.7).
+            -- Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25  (char moves up)
+            -- Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25  (char moves down)
+            local moveZ_Ladder = 0
+            if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = -MOVE_Z_FOR_25 end
+            if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = MOVE_Z_FOR_25 end
+
+            charWrapper.MoveVector = V3(0, 0, moveZ_Ladder)
 
             -- Move fake ClimbPart to match character movement.
             -- Horizontal: moves the ParkourAlign target, game pulls character along.
             -- Vertical:   moves the ClimbPart up/down with the character so relative_Y
             --             stays constant -- prevents bounds dismount from ever triggering.
+            --             Combined with MoveVector.Z above, net speed is exactly 25 studs/s
+            --             (not 50): ClimbPart movement cancels relative_Y change, MoveVector.Z
+            --             provides the actual vertical velocity.
             if fakeClimbPart and fakeClimbPart.Parent then
                 local horizMag = msqrt(moveX * moveX + moveZ * moveZ)
                 if horizMag > 0 then
@@ -218,8 +225,8 @@ return function(Ctx)
                 end
 
                 local vertMove = 0
-                if UserInputService:IsKeyDown(KC_SPACE) then vertMove = CLIMB_SPEED * dt end   -- ClimbPart up
-                if UserInputService:IsKeyDown(KC_LCTRL) then vertMove = -CLIMB_SPEED * dt end  -- ClimbPart down
+                if UserInputService:IsKeyDown(KC_SPACE) then vertMove = CLIMB_SPEED end   -- ClimbPart up (studs/s)
+                if UserInputService:IsKeyDown(KC_LCTRL) then vertMove = -CLIMB_SPEED end  -- ClimbPart down (studs/s)
 
                 local totalMove = V3(moveX * CLIMB_SPEED, vertMove, moveZ * CLIMB_SPEED) * dt
                 if totalMove.Magnitude > 0 then
