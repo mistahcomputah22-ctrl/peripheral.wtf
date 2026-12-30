@@ -229,7 +229,7 @@ return function(Ctx)
                 return
             end
 
-            -- Input
+            -- Input: set MoveVector so game's characterPhysicsStep drives ParkourAlign
             local cam = Services.Camera
             local noTextBox = not UserInputService:GetFocusedTextBox()
 
@@ -250,23 +250,26 @@ return function(Ctx)
                 if UserInputService:IsKeyDown(KC_A) then hx -= rgt.X; hz -= rgt.Z end
 
                 local hMag = msqrt(hx * hx + hz * hz)
-                local vx, vz = 0, 0
-                if hMag > 0 then vx = hx / hMag; vz = hz / hMag end
+                local moveX, moveZ = 0, 0
+                if hMag > 0 then moveX = hx / hMag; moveZ = hz / hMag end
 
-                local vy = 0
-                if UserInputService:IsKeyDown(KC_SPACE) then vy = 1 end
-                if UserInputService:IsKeyDown(KC_LCTRL) then vy = -1 end
+                local moveY = 0
+                if UserInputService:IsKeyDown(KC_SPACE) then moveY = 1 end
+                if UserInputService:IsKeyDown(KC_LCTRL) then moveY = -1 end
 
-                -- Climb speed = 25 studs/s (custom, faster than game's 16)
-                local moveDir = V3(vx * 25, vy * 25, vz * 25)
+                -- Set MoveVector on character wrapper - game's physics reads this
+                -- MoveVector.Z = forward/back on ladder, Y = up/down
+                charWrapper.MoveVector = V3(moveX * 25, moveY * 25, moveZ * 25)
 
-                if dt > 0.1 then dt = 0.1 end
-
-                local displacement = moveDir * dt
-
-                if displacement.Magnitude > 0 and fakeClimbPart and fakeClimbPart.Parent then
-                    fakeClimbPart.CFrame = fakeClimbPart.CFrame + displacement
+                -- Also move fake ladder ClimbPart horizontally so game recalculates target position
+                if fakeClimbPart and fakeClimbPart.Parent then
+                    local horizMove = V3(moveX * 25, 0, moveZ * 25) * dt
+                    if horizMove.Magnitude > 0 then
+                        fakeClimbPart.CFrame = fakeClimbPart.CFrame + horizMove
+                    end
                 end
+            else
+                charWrapper.MoveVector = V3(0, 0, 0)
             end
         end)
 
