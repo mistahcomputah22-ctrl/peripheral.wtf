@@ -3080,9 +3080,9 @@ return function(Ctx)
         RayParams           = RaycastParams.new(),
         IgnoreList          = {},
         VisibilityCache     = setmetatable({}, { __mode = "k" }),
-        VisPosThreshold     = 1.0,
-        VisCacheTTL         = 0.20,
-        MaxRaycastsPerFrame = 5,
+        VisPosThreshold     = 2.5,
+        VisCacheTTL         = 0.60,
+        MaxRaycastsPerFrame = 2,
         MaxAimbotRaycasts   = 5,
         RaycastCount        = 0,
         AimbotRaycastCount  = 0,
@@ -7180,6 +7180,9 @@ return function(Ctx)
             _chamFill      = nil,
             _chamOutColor  = nil,
             _chamOutTrans  = nil,
+            _nextW2V       = 0,
+            _cachedTop     = nil,
+            _cachedBot     = nil,
         }
         State.ESPObjects[player] = data
 
@@ -7610,22 +7613,42 @@ return function(Ctx)
                 hideAll(data); continue
             end
 
-            -- Project the root to screen (every player, every frame -- no
-            -- throttling, no interpolation).
-            local topRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y + TOP_OFF, rootPos.Z))
-            if topRaw.Z <= 0 then
-                hideAll(data); continue
-            end
-
-            local topX, topY = topRaw.X, topRaw.Y
-            local botX, botY = topX, topY
+            -- Project the root to screen with distance-based throttling.
+            -- Close players update every frame; distant players update every 3 frames.
             local nearRange = distSq <= FAR_RENDER_LIMIT_SQ
-            if nearRange or showDist or showWeapon or showTracers then
-                local botRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y - BOT_OFF, rootPos.Z))
-                if botRaw.Z <= 0 then
+            local throttleInterval = nearRange and 0 or 0.05 -- ~3 frames at 60fps
+
+            local topX, topY, botX, botY
+            if now >= data._nextW2V or nearRange then
+                data._nextW2V = now + throttleInterval
+
+                local topRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y + TOP_OFF, rootPos.Z))
+                if topRaw.Z <= 0 then
                     hideAll(data); continue
                 end
-                botX, botY = botRaw.X, botRaw.Y
+
+                topX, topY = topRaw.X, topRaw.Y
+                data._cachedTop = { X = topX, Y = topY }
+
+                botX, botY = topX, topY
+                if nearRange or showDist or showWeapon or showTracers then
+                    local botRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y - BOT_OFF, rootPos.Z))
+                    if botRaw.Z <= 0 then
+                        hideAll(data); continue
+                    end
+                    botX, botY = botRaw.X, botRaw.Y
+                    data._cachedBot = { X = botX, Y = botY }
+                end
+            elseif data._cachedTop then
+                -- Use cached projection for throttled updates
+                topX, topY = data._cachedTop.X, data._cachedTop.Y
+                if data._cachedBot then
+                    botX, botY = data._cachedBot.X, data._cachedBot.Y
+                else
+                    botX, botY = topX, topY
+                end
+            else
+                hideAll(data); continue
             end
 
             local height     = mabs(botY - topY)
