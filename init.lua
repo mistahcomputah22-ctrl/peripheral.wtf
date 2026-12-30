@@ -6066,6 +6066,7 @@ end
 
 -- AR2 ladder fly: invisible climbable part + game's climbing system with auto-recovery.
 -- Preserves equipped weapon (prevents auto-unequip on mount).
+-- Moves the fake ClimbPart on Stepped (synced with game's characterPhysicsStep) to avoid rubberbanding.
 
 return function(Ctx)
     local Services         = Ctx.Services
@@ -6083,7 +6084,7 @@ return function(Ctx)
     local charWrapper
     local CharactersClass  -- Reference to Characters class for TryClimbing
     local fakeLadder, fakeClimbPart
-    local heartbeatConn, renderConn, mountCheckConn
+    local steppedConn, mountCheckConn
     local charAddedConn, charRemovingConn
     local isMounted = false
     local mountCompleted = false
@@ -6138,23 +6139,26 @@ return function(Ctx)
     local function createFakeLadder()
         if fakeClimbPart and fakeClimbPart.Parent then return end
 
-        -- Make climbPart very tall (1000 studs) so vertical bounds are never hit
+        -- Match real ladder dimensions: width 3.1, height 22.5 per segment, depth 0.7
+        -- We keep it very tall so vertical dismount bounds are never hit.
         fakeClimbPart = Instance.new("Part")
         fakeClimbPart.Name = "FakeLadderClimbPart"
-        fakeClimbPart.Size = V3(2, 1000, 2)
+        fakeClimbPart.Size = V3(3.1, 1000, 0.7)
         fakeClimbPart.Transparency = 1
         fakeClimbPart.CanCollide = false
         fakeClimbPart.Anchored = true
-        fakeClimbPart.CanTouch = false
-        fakeClimbPart.CanQuery = false
+        fakeClimbPart.CanTouch = true
+        fakeClimbPart.CanQuery = true
 
         CollectionService:AddTag(fakeClimbPart, "ClimbPart")
 
+        -- Prevent the game's JumpInput handler from dismounting us on Space
         fakeLadder = {
             ClimbPart = fakeClimbPart,
             Instance = fakeClimbPart,
             Id = "FakeLadder_" .. tostring(math.random(10000, 99999))
         }
+        fakeClimbPart:SetAttribute("MidDismountBlocked", true)
 
         fakeClimbPart.Parent = workspace
     end
@@ -6256,8 +6260,7 @@ return function(Ctx)
     end
 
     local function disconnectWatchers()
-        if heartbeatConn then heartbeatConn:Disconnect() heartbeatConn = nil end
-        if renderConn then renderConn:Disconnect() renderConn = nil end
+        if steppedConn then steppedConn:Disconnect() steppedConn = nil end
         if mountCheckConn then mountCheckConn:Disconnect() mountCheckConn = nil end
     end
 
@@ -6271,8 +6274,10 @@ return function(Ctx)
     end
 
     local function startWatchers(hrp)
-        -- Heartbeat: move fake ladder's ClimbPart, game moves character via ParkourAlign
-        heartbeatConn = RunService.Heartbeat:Connect(function(dt)
+        -- Stepped: runs before the game's characterPhysicsStep (which also runs on Stepped).
+        -- Moving the ClimbPart here keeps it synced with the game's parkour alignment,
+        -- eliminating the one-frame desync that caused rubberbanding when we ran on Heartbeat.
+        steppedConn = RunService.Stepped:Connect(function(_, dt)
             if not globals.Fly.Enabled then
                 if isMounted then restore() end
                 return
@@ -6306,12 +6311,12 @@ return function(Ctx)
 
             -- Input:
             -- - Horizontal (WASD): move fake ClimbPart, game's ParkourAlign follows
-            -- - Vertical (Space/Ctrl): MoveVector.Z with INVERTED sign (game uses Z * -1)
-            --   Space (UP)    -> MoveVector.Z = -1
-            --   Ctrl (DOWN)   -> MoveVector.Z =  1
+            -- - Vertical (Space/Ctrl): move fake ClimbPart vertically at 25 studs/s
+            --   MoveVector.Z = 0 so the game doesn't add its own vertical movement on top.
             local cam = Services.Camera
             local noTextBox = not UserInputService:GetFocusedTextBox()
 
+            local moveX, moveZ, moveY = 0, 0, 0
             if cam and noTextBox then
                 local camCF = cam.CFrame
                 local look = camCF.LookVector
@@ -6329,31 +6334,30 @@ return function(Ctx)
                 if UserInputService:IsKeyDown(KC_A) then hx -= rgt.X; hz -= rgt.Z end
 
                 local hMag = msqrt(hx * hx + hz * hz)
-                local moveX, moveZ = 0, 0
                 if hMag > 0 then moveX = hx / hMag; moveZ = hz / hMag end
-
-                -- Game's climbing: vertical speed = MoveVector.Z * -1 * climbSpeed * 0.7
-                -- So we INVERT: Space(UP) = -1, Ctrl(DOWN) = 1
-                local moveZ_Ladder = 0
-                if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = -1 end
-                if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = 1 end
-
-                charWrapper.MoveVector = V3(0, 0, moveZ_Ladder)
-
-                -- Move fake ClimbPart horizontally (25 studs/s)
-                if fakeClimbPart and fakeClimbPart.Parent then
-                    local horizMove = V3(moveX * 25, 0, moveZ * 25) * dt
-                    if horizMove.Magnitude > 0 then
-                        fakeClimbPart.CFrame = fakeClimbPart.CFrame + horizMove
-                    end
-                end
-            else
-                charWrapper.MoveVector = V3(0, 0, 0)
             end
-        end)
 
-        renderConn = RunService.RenderStepped:Connect(function(dt)
-            -- Keep connection alive
+            -- Space = up (-1), Ctrl = down (1)
+            if UserInputService:IsKeyDown(KC_SPACE) then moveY = -1 end
+            if UserInputService:IsKeyDown(KC_LCTRL) then moveY = 1 end
+
+            -- Zero out MoveVector so the game doesn't fight our ClimbPart movement
+            charWrapper.MoveVector = V3(0, 0, 0)
+
+            -- Move fake ClimbPart at 25 studs/s (combined horizontal + vertical)
+            if fakeClimbPart and fakeClimbPart.Parent then
+                local totalMag = msqrt(moveX * moveX + moveZ * moveZ + moveY * moveY)
+                if totalMag > 0 then
+                    moveX = moveX / totalMag
+                    moveZ = moveZ / totalMag
+                    moveY = moveY / totalMag
+                end
+
+                local move = V3(moveX * 25, moveY * 25, moveZ * 25) * dt
+                if move.Magnitude > 0 then
+                    fakeClimbPart.CFrame = fakeClimbPart.CFrame + move
+                end
+            end
         end)
     end
 
