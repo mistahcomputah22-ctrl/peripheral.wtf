@@ -6064,17 +6064,8 @@ end
 --!optimize 2
 --!nocheck
 
--- AR2 ladder fly: invisible climbable part + climbing state bypass.
---
--- Strategy: exploit AR2's ladder climbing system to achieve flight.
---
---   * Create invisible part (Transparency=1, CanCollide=false) tagged "ClimbPart"
---   * Mount it using the game's own TryClimbing system
---   * Set humanoid.Climbing = true to trigger climbing state + animations
---   * Move the fake ladder to fly the character around
---
--- The character appears to be climbing a ladder but moves freely in 3D space
--- because we control the ladder's position every frame.
+-- AR2 ladder fly: invisible climbable part + game's climbing system with auto-recovery.
+-- Preserves equipped weapon (prevents auto-unequip on mount).
 
 return function(Ctx)
     local Services         = Ctx.Services
@@ -6088,10 +6079,16 @@ return function(Ctx)
     local Fly = Ctx.Fly or {}
     Ctx.Fly = Fly
 
-    local ZERO = V3(0, 0, 0)
+    local activeChar, activeHum, activeHrp
+    local charWrapper
+    local fakeLadder, fakeClimbPart
+    local heartbeatConn, renderConn, mountCheckConn
+    local charAddedConn, charRemovingConn
+    local isMounted = false
+    local mountCompleted = false
+    local savedEquippedItem = nil  -- Store weapon before mount, re-equip after
 
     local msqrt = math.sqrt
-    local mabs  = math.abs
 
     -- Enum.KeyCode values are immutable singletons
     local KC_W     = Enum.KeyCode.W
@@ -6101,11 +6098,21 @@ return function(Ctx)
     local KC_SPACE = Enum.KeyCode.Space
     local KC_LCTRL = Enum.KeyCode.LeftControl
 
-    local activeChar, activeHum, activeHrp
-    local fakeLadder, fakeClimbPart
-    local heartbeatConn, renderConn
-    local charAddedConn, charRemovingConn
-    local isMounted = false
+    -- Get the game's character wrapper for the local player
+    local function getCharWrapper()
+        local Framework = game:GetService("ReplicatedFirst").Framework
+        if not Framework then return nil end
+        local ok, req = pcall(function() return require(Framework) end)
+        if not ok or not req then return nil end
+        local Classes = req.Classes
+        if not Classes then return nil end
+        local Players = Classes.Players
+        if not Players then return nil end
+
+        local playerWrapper = Players.get()
+        if not playerWrapper then return nil end
+        return playerWrapper.Character
+    end
 
     local function getCharacter()
         local char = LocalPlayer.Character
@@ -6126,7 +6133,6 @@ return function(Ctx)
     local function createFakeLadder()
         if fakeClimbPart and fakeClimbPart.Parent then return end
 
-        -- Create invisible climbable part
         fakeClimbPart = Instance.new("Part")
         fakeClimbPart.Name = "FakeLadderClimbPart"
         fakeClimbPart.Size = V3(2, 10, 2)
@@ -6136,10 +6142,8 @@ return function(Ctx)
         fakeClimbPart.CanTouch = false
         fakeClimbPart.CanQuery = false
 
-        -- Tag it so the game recognizes it as climbable
         CollectionService:AddTag(fakeClimbPart, "ClimbPart")
 
-        -- Create fake ladder entity structure
         fakeLadder = {
             ClimbPart = fakeClimbPart,
             Instance = fakeClimbPart,
@@ -6157,92 +6161,142 @@ return function(Ctx)
         fakeLadder = nil
         fakeClimbPart = nil
         isMounted = false
+        mountCompleted = false
     end
 
-    local function mountLadder(hum, hrp)
+    local function waitForMountComplete()
+        if mountCheckConn then mountCheckConn:Disconnect() mountCheckConn = nil end
+
+        mountCheckConn = RunService.Heartbeat:Connect(function()
+            if not charWrapper or not charWrapper.Parent then
+                mountCheckConn:Disconnect()
+                mountCheckConn = nil
+                return
+            end
+
+            if charWrapper.Climbing and not charWrapper.Mounting then
+                mountCompleted = true
+                mountCheckConn:Disconnect()
+                mountCheckConn = nil
+
+                -- Re-equip saved weapon (game auto-unequips on TryClimbing)
+                if savedEquippedItem and charWrapper.Equip then
+                    pcall(function()
+                        charWrapper:Equip(savedEquippedItem)
+                    end)
+                    savedEquippedItem = nil
+                end
+
+                local _, _, hrp = getCharacter()
+                if hrp then startWatchers(hrp) end
+            end
+        end)
+    end
+
+    local function mountLadder(hrp)
         if isMounted then return end
 
         createFakeLadder()
 
-        -- Position ladder in front of character
-        local offset = hrp.CFrame * CFrame.new(0, 0, -3)
-        fakeClimbPart.CFrame = offset
-
-        -- Mount using the game's climbing system
-        -- The TryClimbing function expects a ladder object with ClimbPart
-        pcall(function()
-            hum:TryClimbing(fakeLadder)
-        end)
-
-        -- Force climbing state if TryClimbing didn't work
-        if not hum.Climbing then
-            hum.Climbing = true
-            hum.Ladder = fakeLadder
-            hum.Mounting = false
+        charWrapper = getCharWrapper()
+        if not charWrapper then
+            destroyFakeLadder()
+            return
         end
 
-        isMounted = true
-    end
+        -- Save equipped item BEFORE TryClimbing (game will auto-unequip it)
+        savedEquippedItem = charWrapper.EquippedItem
 
-    local function dismountLadder(hum)
-        if not isMounted then return end
+        -- Position for TryClimbing: reference point = climbPart.CFrame * CFrame.new(0, 0, -1)
+        -- We want reference ~2 studs in front, within 3-stud LadderMountDistance
+        fakeClimbPart.CFrame = hrp.CFrame * CFrame.new(0, 0, 3)
 
+        local success = false
         pcall(function()
-            if hum and hum.Parent then
-                hum.Climbing = false
-                hum.Ladder = nil
-                hum.Mounting = false
-                hum:Dismount()
+            if charWrapper.TryClimbing then
+                success = charWrapper:TryClimbing(fakeLadder)
             end
         end)
 
+        if success then
+            isMounted = true
+            mountCompleted = false
+            waitForMountComplete()
+        else
+            savedEquippedItem = nil
+            destroyFakeLadder()
+        end
+    end
+
+    local function dismountLadder()
+        if not isMounted then return end
+
+        if charWrapper and charWrapper.Parent then
+            pcall(function()
+                if charWrapper.Dismount then
+                    charWrapper:Dismount()
+                end
+            end)
+        end
+
+        if mountCheckConn then mountCheckConn:Disconnect() mountCheckConn = nil end
         destroyFakeLadder()
+        savedEquippedItem = nil
     end
 
     local function disconnectWatchers()
         if heartbeatConn then heartbeatConn:Disconnect() heartbeatConn = nil end
         if renderConn then renderConn:Disconnect() renderConn = nil end
+        if mountCheckConn then mountCheckConn:Disconnect() mountCheckConn = nil end
     end
 
     local function restore()
         disconnectWatchers()
-
-        local _, hum, _ = getCharacter()
-        if hum and hum.Parent then
-            dismountLadder(hum)
-        end
-
+        dismountLadder()
         activeChar, activeHum, activeHrp = nil, nil, nil
+        charWrapper = nil
+        savedEquippedItem = nil
     end
 
     local function startWatchers(hrp)
-        -- Heartbeat: keep ladder position synced and maintain climbing state
-        heartbeatConn = RunService.Heartbeat:Connect(function()
-            if not globals.Fly.Enabled or not isMounted or not fakeClimbPart or not fakeClimbPart.Parent then return end
-
-            local _, hum, hrp = getCharacter()
-            if not hum or not hrp then return end
-
-            -- Ensure climbing state is maintained
-            if not hum.Climbing then
-                hum.Climbing = true
-                hum.Ladder = fakeLadder
+        -- Heartbeat: move fake ladder's ClimbPart, game moves character via ParkourAlign
+        heartbeatConn = RunService.Heartbeat:Connect(function(dt)
+            if not globals.Fly.Enabled then
+                if isMounted then restore() end
+                return
             end
 
-            -- Update ladder position to follow character (with offset for climbing pose)
-            local targetCF = hrp.CFrame * CFrame.new(0, 0, -2)
-            fakeClimbPart.CFrame = targetCF
-        end)
+            if not isMounted then
+                mountLadder(hrp)
+                return
+            end
 
-        -- RenderStepped: handle movement input
-        renderConn = RunService.RenderStepped:Connect(function(dt)
-            if not globals.Fly.Enabled or not isMounted then return end
+            if not mountCompleted then return end
 
-            local _, hum, hrp = getCharacter()
-            if not hum or not hrp then return end
+            local _, _, hrp = getCharacter()
+            if not hrp then return end
 
+            -- Refresh character wrapper if lost
+            if not charWrapper or not charWrapper.Parent then
+                charWrapper = getCharWrapper()
+                if not charWrapper then
+                    restore()
+                    return
+                end
+            end
+
+            -- Auto-recover if climbing state lost
+            if not charWrapper.Climbing then
+                mountCompleted = false
+                mountLadder(hrp)
+                return
+            end
+
+            -- Input
             local cam = Services.Camera
-            if cam and not UserInputService:GetFocusedTextBox() then
+            local noTextBox = not UserInputService:GetFocusedTextBox()
+
+            if cam and noTextBox then
                 local camCF = cam.CFrame
                 local look = camCF.LookVector
                 local right = camCF.RightVector
@@ -6266,21 +6320,21 @@ return function(Ctx)
                 if UserInputService:IsKeyDown(KC_SPACE) then vy = 1 end
                 if UserInputService:IsKeyDown(KC_LCTRL) then vy = -1 end
 
-                -- Move the ladder to move the character
-                local speed = globals.Fly.Speed or 60
-                local moveDir = V3(vx * speed * dt, vy * speed * dt, vz * speed * dt)
+                -- Climb speed = 25 studs/s (custom, faster than game's 16)
+                local moveDir = V3(vx * 25, vy * 25, vz * 25)
 
-                if moveDir.Magnitude > 0 then
-                    local newCF = fakeClimbPart.CFrame + moveDir
-                    fakeClimbPart.CFrame = newCF
+                if dt > 0.1 then dt = 0.1 end
 
-                    -- Also move the character directly to ensure smooth movement
-                    local charOffset = newCF * CFrame.new(0, 0, 2)
-                    pcall(function()
-                        hrp.CFrame = charOffset
-                    end)
+                local displacement = moveDir * dt
+
+                if displacement.Magnitude > 0 and fakeClimbPart and fakeClimbPart.Parent then
+                    fakeClimbPart.CFrame = fakeClimbPart.CFrame + displacement
                 end
             end
+        end)
+
+        renderConn = RunService.RenderStepped:Connect(function(dt)
+            -- Keep connection alive
         end)
     end
 
@@ -6291,8 +6345,7 @@ return function(Ctx)
         if activeChar == c and activeHrp == hrp then return end
         restore()
         activeChar, activeHum, activeHrp = c, hum, hrp
-        mountLadder(hum, hrp)
-        startWatchers(hrp)
+        mountLadder(hrp)
     end
 
     function Fly.disable()
@@ -6321,11 +6374,9 @@ return function(Ctx)
         if activeChar ~= char or activeHrp ~= hrp then
             restore()
             activeChar, activeHum, activeHrp = char, hum, hrp
-            mountLadder(hum, hrp)
-            startWatchers(hrp)
+            mountLadder(hrp)
         elseif not isMounted then
-            -- Re-mount if we lost the mount state
-            mountLadder(hum, hrp)
+            mountLadder(hrp)
         end
     end
 
