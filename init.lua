@@ -7613,7 +7613,7 @@ return function(Ctx)
                 hideAll(data); continue
             end
 
-            -- Project the root to screen with distance-based throttling.
+            -- Project the root to screen with distance-based throttling and manual projection.
             -- Close players update every frame; distant players update every 3 frames.
             local nearRange = distSq <= FAR_RENDER_LIMIT_SQ
             local throttleInterval = nearRange and 0 or 0.05 -- ~3 frames at 60fps
@@ -7622,21 +7622,47 @@ return function(Ctx)
             if now >= data._nextW2V or nearRange then
                 data._nextW2V = now + throttleInterval
 
-                local topRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y + TOP_OFF, rootPos.Z))
-                if topRaw.Z <= 0 then
+                -- Manual projection using camera-relative coordinates (faster than WorldToViewportPoint)
+                local topPos = V3(rootPos.X, rootPos.Y + TOP_OFF, rootPos.Z)
+                local rel = topPos - camPos
+                local camCF = Camera.CFrame
+                local camLook = camCF.LookVector
+                local camRight = camCF.RightVector
+                local camUp = camCF.UpVector
+
+                -- Project onto camera axes
+                local z = rel.X * camLook.X + rel.Y * camLook.Y + rel.Z * camLook.Z
+                if z <= 0 then
                     hideAll(data); continue
                 end
 
-                topX, topY = topRaw.X, topRaw.Y
+                local x = rel.X * camRight.X + rel.Y * camRight.Y + rel.Z * camRight.Z
+                local y = rel.X * camUp.X + rel.Y * camUp.Y + rel.Z * camUp.Z
+
+                -- Convert to screen coordinates
+                local fovRad = math.rad(Camera.FieldOfView)
+                local tanHalfFov = math.tan(fovRad * 0.5)
+                local aspectRatio = vpX / vpY
+
+                topX = vpX * 0.5 + (x / (z * tanHalfFov * aspectRatio)) * vpX * 0.5
+                topY = vpY * 0.5 - (y / (z * tanHalfFov)) * vpY * 0.5
+
                 data._cachedTop = { X = topX, Y = topY }
 
                 botX, botY = topX, topY
                 if nearRange or showDist or showWeapon or showTracers then
-                    local botRaw = Camera:WorldToViewportPoint(V3(rootPos.X, rootPos.Y - BOT_OFF, rootPos.Z))
-                    if botRaw.Z <= 0 then
+                    local botPos = V3(rootPos.X, rootPos.Y - BOT_OFF, rootPos.Z)
+                    local botRel = botPos - camPos
+                    local botZ = botRel.X * camLook.X + botRel.Y * camLook.Y + botRel.Z * camLook.Z
+                    if botZ <= 0 then
                         hideAll(data); continue
                     end
-                    botX, botY = botRaw.X, botRaw.Y
+
+                    local botXWorld = botRel.X * camRight.X + botRel.Y * camRight.Y + botRel.Z * camRight.Z
+                    local botYWorld = botRel.X * camUp.X + botRel.Y * camUp.Y + botRel.Z * camUp.Z
+
+                    botX = vpX * 0.5 + (botXWorld / (botZ * tanHalfFov * aspectRatio)) * vpX * 0.5
+                    botY = vpY * 0.5 - (botYWorld / (botZ * tanHalfFov)) * vpY * 0.5
                     data._cachedBot = { X = botX, Y = botY }
                 end
             elseif data._cachedTop then
