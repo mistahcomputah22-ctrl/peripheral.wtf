@@ -6482,9 +6482,10 @@ return function(Ctx)
             local canHit, _, remainingDepth, _ = resolveThroughWall(camPos, pos, character)
             visible = canHit and remainingDepth > 0
         else
+            -- Use ExcludeInstances (newer, faster spatial query filter) instead of blacklist
             State.IgnoreList[1] = LocalPlayer.Character
             State.IgnoreList[2] = character
-            State.RayParams.FilterDescendantsInstances = State.IgnoreList
+            State.RayParams.ExcludeInstances = State.IgnoreList
 
             local result = Workspace:Raycast(camPos, pos - camPos, State.RayParams)
             visible = result == nil
