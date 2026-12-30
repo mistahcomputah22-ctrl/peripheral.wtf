@@ -86,6 +86,9 @@ return function(Ctx)
         local chars = getCharsFolder()
         if not chars then return end
 
+        -- One timestamp per frame: every player's velocity sample shares it
+        -- instead of re-reading tick() per player.
+        local now = tick()
         for _, model in ipairs(chars:GetChildren()) do
             local player = charToPlayer[model]
             if not player or player == LocalPlayer then continue end
@@ -97,22 +100,21 @@ return function(Ctx)
             if not hrp then continue end
 
             local uid = player.UserId
-            local now = tick()
+            local tracker = State.VelocityTracker[uid]
 
-            if not State.VelocityTracker[uid] then
-                State.VelocityTracker[uid] = {
+            if not tracker then
+                tracker = {
                     lastPos        = hrp.Position,
                     lastTick       = now,
-                    smoothed       = V3(0, 0, 0),
-                    prevSmoothed   = V3(0, 0, 0),
+                    smoothed       = ZERO,
+                    prevSmoothed   = ZERO,
                     strafeDetected = false,
-                    accel          = V3(0, 0, 0),
+                    accel          = ZERO,
                     lastDt         = 0,
                 }
+                State.VelocityTracker[uid] = tracker
                 continue
             end
-
-            local tracker = State.VelocityTracker[uid]
             local dt      = now - tracker.lastTick
             if dt < 0.01 then continue end
 
@@ -156,7 +158,7 @@ return function(Ctx)
 
     local function getSmoothedVelocity(player)
         local t = State.VelocityTracker[player.UserId]
-        return t and t.smoothed or V3(0, 0, 0)
+        return t and t.smoothed or ZERO
     end
 
     local function isStrafing(player)

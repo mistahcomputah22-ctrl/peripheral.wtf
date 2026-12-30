@@ -72,6 +72,10 @@ return function(Ctx)
         rollbias              = true,
     }
 
+    -- The full-strength camera hook returns a shared identity CFrame instead
+    -- of allocating a fresh one on every camera step (CFrame is immutable).
+    local IDENTITY_CFRAME = CFrame.new()
+
     ------------------------------------------------------------------
     -- Closure-free raw accessors (pcall(fn, ...) allocates nothing)
     ------------------------------------------------------------------
@@ -426,7 +430,7 @@ return function(Ctx)
             original = hookfunction(processor, function(...)
                 local keep = 1 - (State.noRecoilStrength or 0)
                 if keep <= 0 then
-                    return CFrame.new()
+                    return IDENTITY_CFRAME
                 end
                 local basePitch = rot[pitchKey]
                 local baseYaw   = rot[yawKey]

@@ -168,6 +168,35 @@ return function(Ctx)
         return c.v
     end
 
+    -- Hoisted out of drawCrosshair so the per-frame RenderStepped path no
+    -- longer allocates these two closures every frame. They are pure w.r.t.
+    -- their arguments plus module-stable state (State, setProp, crossGeo,
+    -- endpoint), so hoisting is behavior-identical.
+    local function setLine(idx, from, to, color, thickness)
+        local l = State.chLines[idx]
+        setProp(l, "From",      from)
+        setProp(l, "To",        to)
+        setProp(l, "Color",     color)
+        setProp(l, "Thickness", thickness)
+        setProp(l, "Visible",   true)
+    end
+
+    local function drawPair(lineIdx, ai, color, thickness, cosA, sinA, cx, cy)
+        local geo = crossGeo
+        local dx1, dy1 = geo.ax[ai], geo.ay[ai]
+        local dx2, dy2 = geo.bx[ai], geo.by[ai]
+        local rx1 = dx1 * cosA - dy1 * sinA
+        local ry1 = dx1 * sinA + dy1 * cosA
+        local rx2 = dx2 * cosA - dy2 * sinA
+        local ry2 = dx2 * sinA + dy2 * cosA
+        setLine(
+            lineIdx,
+            endpoint(lineIdx * 2 - 1, cx, cy, rx1, ry1),
+            endpoint(lineIdx * 2,     cx, cy, rx2, ry2),
+            color, thickness
+        )
+    end
+
     local function hideCrosshair()
         for i = 1, 8 do setProp(State.chLines[i], "Visible", false) end
         setProp(State.chDot,           "Visible", false)
@@ -208,39 +237,14 @@ return function(Ctx)
 
         updateCrossGeo(s, g)
 
-        local function setLine(idx, from, to, color, thickness)
-            local l = State.chLines[idx]
-            setProp(l, "From",      from)
-            setProp(l, "To",        to)
-            setProp(l, "Color",     color)
-            setProp(l, "Thickness", thickness)
-            setProp(l, "Visible",   true)
-        end
-
-        local geo = crossGeo
-        local function drawPair(lineIdx, ai, color, thickness)
-            local dx1, dy1 = geo.ax[ai], geo.ay[ai]
-            local dx2, dy2 = geo.bx[ai], geo.by[ai]
-            local rx1 = dx1 * cosA - dy1 * sinA
-            local ry1 = dx1 * sinA + dy1 * cosA
-            local rx2 = dx2 * cosA - dy2 * sinA
-            local ry2 = dx2 * sinA + dy2 * cosA
-            setLine(
-                lineIdx,
-                endpoint(lineIdx * 2 - 1, cx, cy, rx1, ry1),
-                endpoint(lineIdx * 2,     cx, cy, rx2, ry2),
-                color, thickness
-            )
-        end
-
         if style == "Cross" or style == "TCross" then
             local pairsToDraw = style == "TCross" and 3 or 4
             if cfg.Outline then
-                for i = 1, pairsToDraw do drawPair(i, i, ocol, thick + 2) end
+                for i = 1, pairsToDraw do drawPair(i, i, ocol, thick + 2, cosA, sinA, cx, cy) end
             else
                 for i = 1, 4 do setProp(State.chLines[i], "Visible", false) end
             end
-            for i = 1, pairsToDraw do drawPair(i + 4, i, col, thick) end
+            for i = 1, pairsToDraw do drawPair(i + 4, i, col, thick, cosA, sinA, cx, cy) end
             for i = pairsToDraw + 1, 4 do
                 setProp(State.chLines[i],     "Visible", false)
                 setProp(State.chLines[i + 4], "Visible", false)

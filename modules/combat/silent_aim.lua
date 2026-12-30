@@ -38,6 +38,8 @@ return function(Ctx)
     local ORIGIN_RADII  = { 3, 6 }
     local ORIGIN_STEPS  = 8
     local TAU           = math.pi * 2
+    -- Shared immutable zero vector (Vector3 is a value type).
+    local ZERO = V3(0, 0, 0)
 
     -- One pending KillSay connection per victim humanoid. Weak keys let
     -- destroyed humanoids (and their conns) garbage-collect.
@@ -84,32 +86,40 @@ return function(Ctx)
         local Characters = Workspace:FindFirstChild("Characters")
         if not Characters then return nil, nil end
 
+        -- Settings are read once for the whole scan: the loop is synchronous,
+        -- so they cannot change mid-iteration.
+        local mp        = MagicAim.part
+        local maxDist   = MagicAim.maxDist
+        local visCheck  = MagicAim.visCheck
+        local ignoreFov = MagicAim.ignoreFov
+        local fov       = MagicAim.fov
+
         for _, model in ipairs(Characters:GetChildren()) do
             local plr = Players:GetPlayerFromCharacter(model)
             if plr == LocalPlayer then continue end
             local hum = model:FindFirstChildOfClass("Humanoid")
             if not hum or hum.Health <= 0 then continue end
 
-            local part = model:FindFirstChild(MagicAim.part)
+            local part = model:FindFirstChild(mp)
                 or model:FindFirstChild("Head")
                 or model:FindFirstChild("HumanoidRootPart")
             if not part then continue end
 
             local dist3D = (part.Position - camPos).Magnitude
-            if dist3D > MagicAim.maxDist then continue end
+            if dist3D > maxDist then continue end
 
-            if MagicAim.visCheck then
+            if visCheck then
                 _magicVisFilter[1] = LocalPlayer.Character
                 _magicVisFilter[2] = model
                 MAGIC_VIS_PARAMS.FilterDescendantsInstances = _magicVisFilter
                 if Workspace:Raycast(camPos, part.Position - camPos, MAGIC_VIS_PARAMS) then continue end
             end
 
-            if not MagicAim.ignoreFov then
+            if not ignoreFov then
                 local sp, on = Camera:WorldToViewportPoint(part.Position)
                 if not on then continue end
                 local sd = (V2(sp.X, sp.Y) - mousePos).Magnitude
-                if sd > MagicAim.fov or sd >= bestDist then continue end
+                if sd > fov or sd >= bestDist then continue end
                 bestDist = sd; bestPart = part; bestModel = model
             else
                 if dist3D >= bestDist then continue end
@@ -126,12 +136,17 @@ return function(Ctx)
 
         if MagicAim.dropComp then
             local plr = Players:GetPlayerFromCharacter(bestModel)
-            local vel = plr and Combat.getSmoothedVelocity(plr) or V3(0, 0, 0)
+            local vel = plr and Combat.getSmoothedVelocity(plr) or ZERO
 
+            -- Invariants of the intercept loop, hoisted out of it. halfG
+            -- preserves the exact left-associated product order of the
+            -- original expression (bit-identical results).
+            local useDrop = globals.BulletDropEnabled
+            local halfG   = 0.5 * absGrav
             local tFlight = (finalPos - origin).Magnitude / speed
             for _ = 1, 64 do
                 local predicted = finalPos + vel * tFlight
-                local drop      = globals.BulletDropEnabled and (0.5 * absGrav * tFlight * tFlight) or 0
+                local drop      = useDrop and (halfG * tFlight * tFlight) or 0
                 local aimPoint  = V3(predicted.X, predicted.Y + drop, predicted.Z)
                 local newT      = (aimPoint - origin).Magnitude / speed
                 local delta     = mabs(newT - tFlight)
@@ -140,7 +155,7 @@ return function(Ctx)
             end
 
             local f    = finalPos + vel * tFlight
-            local drop = globals.BulletDropEnabled and (0.5 * absGrav * tFlight * tFlight) or 0
+            local drop = useDrop and (halfG * tFlight * tFlight) or 0
             finalPos   = V3(f.X, f.Y + drop, f.Z)
         end
 
@@ -255,8 +270,7 @@ return function(Ctx)
     end
 
     local function resolveVelocity(player, part, origin, targetPos, bulletSpeed, usePrediction)
-        local zero = V3(0, 0, 0)
-        if not usePrediction then return zero, zero end
+        if not usePrediction then return ZERO, ZERO end
 
         local root = (part.Parent and part.Parent.PrimaryPart) or part
         local okVelocity, direct = pcall(readAssemblyVelocity, root)
@@ -265,7 +279,7 @@ return function(Ctx)
         local tr = State.VelocityTracker[player.UserId]
         local base = direct
         if not base and tr and tr.smoothed then base = tr.smoothed end
-        if not base then return zero, zero end
+        if not base then return ZERO, ZERO end
 
         local dx = targetPos.X - origin.X
         local dy = targetPos.Y - origin.Y
@@ -279,8 +293,8 @@ return function(Ctx)
             clamp(base.Z, -120, 120)
         ) * predScale
 
-        local accel = (tr and tr.accel) or zero
-        if accel ~= zero then
+        local accel = (tr and tr.accel) or ZERO
+        if accel ~= ZERO then
             accel = accel * (0.35 * predScale)
             if tr.strafeDetected then accel = accel * 0.4 end
             accel = V3(
@@ -480,6 +494,10 @@ return function(Ctx)
         end
 
         Bullets.Fire = function(self, playerController, weaponInstance, weaponData, origin, direction, shotId)
+            -- The wrapper body never yields, so the camera position is read
+            -- once here and shared by the aim path and the tracer below.
+            local camPos = Services.Camera.CFrame.Position
+
             if State.equipAnywhere and weaponData then
                 weaponData.CanFire           = true
                 weaponData.CanFireInVehicles = true
@@ -514,7 +532,6 @@ return function(Ctx)
                 local usePred = perfect or globals.PredictionEnabled
                 local useDrop = perfect or globals.BulletDropEnabled
 
-                local camPos   = Services.Camera.CFrame.Position
                 local mousePos = UserInputService:GetMouseLocation()
                 local sa = globals.SilentAim
 
@@ -566,7 +583,7 @@ return function(Ctx)
 
             if globals.Tracer.Enabled then
                 bulletTracer(
-                    Services.Camera.CFrame.Position,
+                    camPos,
                     origin + direction * 1000,
                     globals.Tracer.Transparency,
                     globals.Tracer.Color,

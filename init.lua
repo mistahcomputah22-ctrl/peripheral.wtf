@@ -38,6 +38,12 @@ getgenv().textService = game:GetService"TextService"
 getgenv().inputService = game:GetService"UserInputService"
 getgenv().tweenService = game:GetService"TweenService"
 
+-- Same service objects, but closure bodies read upvalues instead of globals
+-- on every input event / RenderStepped frame. Nothing reassigns these.
+local runService = getgenv().runService
+local textService = getgenv().textService
+local inputService = getgenv().inputService
+
 if getgenv().library then
     pcall(function() getgenv().library:Unload() end)
 end
@@ -54,6 +60,18 @@ local blacklistedKeys = { --add or remove keys if you find the need to
 local whitelistedMouseinputs = { --add or remove mouse inputs if you find the need to
     Enum.UserInputType.MouseButton1,Enum.UserInputType.MouseButton2,Enum.UserInputType.MouseButton3
 }
+
+-- Tips are fixed at widget construction and font metrics never change, so
+-- each distinct tip is measured once instead of on every hover event.
+local tipWidths = {}
+local function getTipWidth(tip)
+    local w = tipWidths[tip]
+    if w == nil then
+        w = textService:GetTextSize(tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X
+        tipWidths[tip] = w
+    end
+    return w
+end
 
 --Functions
 library.round = function(num, bracket)
@@ -194,12 +212,15 @@ function library:GetConfigs()
     end
     local files = {}
     local a = 0
+    local fileext = self.fileext
+    local prefixWin = self.foldername .. "\\"
+    local prefixNix = self.foldername .. "/"
     for i, v in next, listing do
-        if type(v) == "string" and v:sub(#v - #self.fileext + 1, #v) == self.fileext then
+        if type(v) == "string" and v:sub(#v - #fileext + 1, #v) == fileext then
             a = a + 1
-            v = v:gsub(self.foldername .. "\\", "")
-            v = v:gsub(self.foldername .. "/", "")
-            v = v:gsub(self.fileext, "")
+            v = v:gsub(prefixWin, "")
+            v = v:gsub(prefixNix, "")
+            v = v:gsub(fileext, "")
             table.insert(files, a, v)
         end
     end
@@ -420,7 +441,7 @@ library.createToggle = function(option, parent)
             end
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
     end)
@@ -540,7 +561,7 @@ library.createButton = function(option, parent)
             end
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
         if input.UserInputType.Name == "MouseMovement" then
@@ -739,11 +760,15 @@ library.createSlider = function(option, parent)
         Parent = option.slider
     })
 
+    -- option.text and option.suffix never change for a slider, so the label
+    -- prefix is built once instead of on every drag event.
+    local titlePrefix = (option.text == "nil" and "" or option.text .. ": ")
+
     option.title = library:Create("TextBox", {
         Position = UDim2.new((option.sub or option.textpos) and 0.5 or 0, (option.sub or option.textpos) and 0 or 6, 0, 0),
         Size = UDim2.new(0, 0, 0, (option.sub or option.textpos) and 14 or 18),
         BackgroundTransparency = 1,
-        Text = (option.text == "nil" and "" or option.text .. ": ") .. option.value .. option.suffix,
+        Text = titlePrefix .. option.value .. option.suffix,
         TextSize = (option.sub or option.textpos) and 14 or 15,
         Font = Enum.Font.Code,
         TextColor3 = Color3.fromRGB(210, 210, 210),
@@ -772,7 +797,7 @@ library.createSlider = function(option, parent)
     option.title.Focused:connect(function()
         if not manualInput then
             option.title:ReleaseFocus()
-            option.title.Text = (option.text == "nil" and "" or option.text .. ": ") .. option.value .. option.suffix
+            option.title.Text = titlePrefix .. option.value .. option.suffix
         end
     end)
 
@@ -782,7 +807,7 @@ library.createSlider = function(option, parent)
             if tonumber(option.title.Text) then
                 option:SetValue(tonumber(option.title.Text))
             else
-                option.title.Text = (option.text == "nil" and "" or option.text .. ": ") .. option.value .. option.suffix
+                option.title.Text = titlePrefix .. option.value .. option.suffix
             end
         end
         manualInput = false
@@ -806,7 +831,7 @@ library.createSlider = function(option, parent)
             end
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
     end)
@@ -851,7 +876,7 @@ library.createSlider = function(option, parent)
         end
         library.flags[self.flag] = value
         self.value = value
-        option.title.Text = (option.text == "nil" and "" or option.text .. ": ") .. option.value .. option.suffix
+        option.title.Text = titlePrefix .. option.value .. option.suffix
         if not nocallback then
             self.callback(value)
         end
@@ -1054,7 +1079,7 @@ library.createList = function(option, parent)
         if input.UserInputType.Name == "MouseMovement" then
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
     end)
@@ -1299,7 +1324,7 @@ library.createBox = function(option, parent)
             end
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
     end)
@@ -1725,7 +1750,7 @@ library.createColor = function(option, parent)
             end
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
     end)
@@ -2473,7 +2498,7 @@ function library:AddWarning(warning)
         warning.main.Visible = true
         warning.message.Text = warning.text
 
-        repeat wait()
+        repeat task.wait()
         until answer ~= nil
         spawn(warning.Close)
         library.warning = nil
@@ -2666,7 +2691,7 @@ function library:Init()
 
     spawn(function()
         while library do
-            wait(1)
+            task.wait(1)
             pcall(function()
                 local listOption = self.options and self.options["Config List"]
                 if not listOption or type(listOption.values) ~= "table" then return end
@@ -2798,6 +2823,10 @@ return function(Ctx)
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
     local LocalPlayer       = Players.LocalPlayer
 
+    -- Mirror of Services.Camera, kept in sync by the handler below; the ESP
+    -- hot path reads this local instead of the table field.
+    local Camera = Workspace.CurrentCamera
+
     local Services = {
         Players           = Players,
         RunService        = RunService,
@@ -2811,7 +2840,8 @@ return function(Ctx)
     }
 
     Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-        Services.Camera = Workspace.CurrentCamera
+        Camera = Workspace.CurrentCamera
+        Services.Camera = Camera
     end)
 
     local V2 = Vector2.new
@@ -2848,9 +2878,13 @@ return function(Ctx)
         return speed, gravity
     end
 
+    -- Vector2 is an immutable value type, so the shared zero is identical to
+    -- a fresh V2(0, 0) on every camera-missing call.
+    local ZERO_V2 = V2(0, 0)
+
     local function WorldToScreen(pos)
-        local cam = Services.Camera
-        if not cam then return V2(0, 0), false, 0 end
+        local cam = Camera
+        if not cam then return ZERO_V2, false, 0 end
         local p, vis = cam:WorldToViewportPoint(pos)
         local z = p.Z
         return V2(p.X, p.Y), vis and z > 0, z
@@ -3360,7 +3394,6 @@ return function(Ctx)
         NoFallDamage      = false,
         InfiniteJump      = false,
         AntiAFK           = false,
-        AmmoDupe          = { Enabled = false, Times = 3 },
         ZombieFarm        = { Enabled = false, Range = 9, Interval = 0.6 },
     }
 
@@ -3410,6 +3443,12 @@ return function(Ctx)
     local stateFlip = false
     local NETWORK_VELOCITY_CAP = 14
 
+    -- Hoisted invariants: stdlib math functions and enum items never change at
+    -- runtime, so load-time locals are identical to per-packet lookups.
+    local mabs         = math.abs
+    local mmax         = math.max
+    local AIR_MATERIAL = Enum.Material.Air
+
     local function getFlyCharacter()
         if not (globals.Fly and globals.Fly.Enabled) then return nil end
 
@@ -3445,7 +3484,7 @@ return function(Ctx)
             desired = stateFlip and "Climbing" or "Running"
         else
             local velocity = hrp.AssemblyLinearVelocity
-            if math.abs(velocity.Y) > 1 or hum.FloorMaterial == Enum.Material.Air then
+            if mabs(velocity.Y) > 1 or hum.FloorMaterial == AIR_MATERIAL then
                 stateFlip = not stateFlip
                 desired = stateFlip and "Climbing" or "Running"
             else
@@ -3461,17 +3500,16 @@ return function(Ctx)
         end
     end
 
-    -- The report also carries RootVelocity. Our real flight speed is hidden
-    -- from Roblox's replication during Heartbeat, so keep the reported value
-    -- in the same envelope or the two checks disagree.
+    -- Hoisted out of spoofReportVelocity: it captured nothing but constants,
+    -- so one module-level function beats a fresh closure per packet.
+    local function matches(value, candidate)
+        if not candidate or candidate.Magnitude <= NETWORK_VELOCITY_CAP then return false end
+        return (value - candidate).Magnitude <= mmax(2, candidate.Magnitude * 0.2)
+    end
+
     local function spoofReportVelocity(args, hrp)
         local actual  = hrp.AssemblyLinearVelocity
         local desired = Ctx.Fly and Ctx.Fly.realVelocity
-
-        local function matches(value, candidate)
-            if not candidate or candidate.Magnitude <= NETWORK_VELOCITY_CAP then return false end
-            return (value - candidate).Magnitude <= math.max(2, candidate.Magnitude * 0.2)
-        end
 
         for i = 1, #args do
             local value = args[i]
@@ -3497,7 +3535,7 @@ return function(Ctx)
 
     local function spoofFallState(args, hum, hrp)
         local velocity = hrp.AssemblyLinearVelocity
-        if math.abs(velocity.Y) <= 1 and hum.FloorMaterial ~= Enum.Material.Air then
+        if mabs(velocity.Y) <= 1 and hum.FloorMaterial ~= AIR_MATERIAL then
             return -- grounded; let the real state through
         end
         stateFlip = not stateFlip
@@ -3538,6 +3576,11 @@ return function(Ctx)
         end
     end
 
+    -- getnamecallmethod is an executor global that never changes at runtime;
+    -- capture it (and its type check) once instead of per namecall.
+    local getNcm    = getnamecallmethod
+    local canGetNcm = type(getNcm) == "function"
+
     local networkMT, oldNamecall
     local namecallHooked = false
     if type(getrawmetatable) == "function" and type(setreadonly) == "function" then
@@ -3551,8 +3594,8 @@ return function(Ctx)
                     setreadonly(mt, false)
                     rawset(mt, "__namecall", function(self, ...)
                         local method
-                        if type(getnamecallmethod) == "function" then
-                            local okMethod, value = pcall(getnamecallmethod)
+                        if canGetNcm then
+                            local okMethod, value = pcall(getNcm)
                             if okMethod then method = value end
                         end
                         if method == "Send" then
@@ -3574,87 +3617,16 @@ return function(Ctx)
         end
     end
 
-    -- Ammo dupe. AR2 reloads are client-initiated — "Initiated" opens a
-    -- server-side reload session, "Committed" completes the transfer, and
-    -- "Clear" closes it. What a commit transfers depends on the gun:
-    --   box-mag guns  -> the ammo item IS the magazine, so the commit swaps
-    --                    a fresh mag in and returns the old one to
-    --                    inventory: replaying it dupes MAGS AS ITEMS
-    --   internal mags -> the commit moves one round: replaying it dupes
-    --                    rounds into the mag
-    -- With AmmoDupe enabled we announce a longer LoopCount on "Initiated"
-    -- so the session length matches, replay the last "Committed" N times
-    -- while the session is still open (the game's own "Clear" is held back
-    -- until the replays are done), then let the "Clear" through. If the
-    -- server validates per commit the replays do nothing; if it trusts the
-    -- open session, mags/rounds dupe. Default off.
-    local dupeSession = 0
-    local lastCommit = nil
-    local heldClear = nil
-
-    local function flushHeldClear()
-        if not heldClear then return end
-        local hc = heldClear
-        heldClear = nil
-        pcall(oldSend, hc.self, "Character Reload Firearm Clear", table.unpack(hc.args, 1, hc.args.n))
-    end
-
     local function wrappedSend(self, name, ...)
         if bannedPackets[name] then return end
 
-        local dupeCfg = globals.AmmoDupe
-        if dupeCfg and dupeCfg.Enabled and (dupeCfg.Times or 0) > 0 then
-            local times = math.floor(dupeCfg.Times)
-
-            if name == "Character Reload Firearm Initiated" then
-                flushHeldClear() -- a reload interrupted the previous one
-                dupeSession += 1
-                lastCommit = nil
-                local args = table.pack(...)
-                if type(args[3]) == "table" then
-                    -- Announce the longer session without touching the
-                    -- game's own case table (it drives the reload animation).
-                    local copy = table.clone(args[3])
-                    copy.LoopCount = (copy.LoopCount or 0) + times
-                    args[3] = copy
-                end
-                return oldSend(self, name, table.unpack(args, 1, args.n))
-            end
-
-            if name == "Character Reload Firearm Committed" then
-                lastCommit = table.pack(...)
-                return oldSend(self, name, table.unpack(lastCommit, 1, lastCommit.n))
-            end
-
-            if name == "Character Reload Firearm Clear" then
-                dupeSession += 1
-                local session = dupeSession
-                local clearArgs = table.pack(...)
-                local commitArgs = lastCommit
-                lastCommit = nil
-                if commitArgs then
-                    heldClear = { self = self, args = clearArgs }
-                    for i = 1, times do
-                        -- Jittered spacing so the replays don't land on a
-                        -- robotic fixed grid.
-                        task.delay(i * 0.1 + math.random() * 0.04, function()
-                            if session ~= dupeSession then return end
-                            if not (globals.AmmoDupe and globals.AmmoDupe.Enabled) then return end
-                            pcall(oldSend, self, "Character Reload Firearm Committed",
-                                table.unpack(commitArgs, 1, commitArgs.n))
-                        end)
-                    end
-                    task.delay(times * 0.12 + 0.05, function()
-                        if session ~= dupeSession then return end
-                        flushHeldClear()
-                    end)
-                    return
-                end
-                return oldSend(self, name, table.unpack(clearArgs, 1, clearArgs.n))
-            end
-        end
-
         if name == "Character State Report" then
+            -- prepareStateReport only mutates args when Fly or NoFallDamage is
+            -- enabled; with both off it provably no-ops, so skip the per-packet
+            -- pack/unpack round-trip on the hottest packet.
+            if not (globals.Fly and globals.Fly.Enabled) and not globals.NoFallDamage then
+                return oldSend(self, name, ...)
+            end
             local args = table.pack(...)
             prepareStateReport(args)
             return oldSend(self, name, table.unpack(args, 1, args.n))
@@ -3673,6 +3645,11 @@ return function(Ctx)
         if bannedPackets[name] then return end
 
         if name == "Character State Report" then
+            -- See wrappedSend: the pack/unpack round-trip is only needed when
+            -- Fly or NoFallDamage can mutate args.
+            if not (globals.Fly and globals.Fly.Enabled) and not globals.NoFallDamage then
+                return oldFetch(self, name, ...)
+            end
             local args = table.pack(...)
             prepareStateReport(args)
             return oldFetch(self, name, table.unpack(args, 1, args.n))
@@ -4018,10 +3995,15 @@ return function(Ctx)
     local VERIFY_INTERVAL = 0.25
     local shadowProps = setmetatable({}, { __mode = "k" })
 
-    local function setProp(inst, prop, value)
+    -- `now` is optional so per-frame callers (enforceActiveLighting) can
+    -- sample tick() once per pass instead of once per property. Cache entries
+    -- are reused in place instead of reallocated on every write; nothing else
+    -- holds a reference to an entry table.
+    local function setProp(inst, prop, value, now)
         local shadow = shadowProps[inst]
         local entry = shadow and shadow[prop]
-        local now = tick()
+
+        if not now then now = tick() end
 
         if entry and entry.value == value
             and (now - entry.verifiedAt) < VERIFY_INTERVAL then
@@ -4035,7 +4017,12 @@ return function(Ctx)
             shadow = {}
             shadowProps[inst] = shadow
         end
-        shadow[prop] = { value = value, verifiedAt = now }
+        if not entry then
+            entry = {}
+            shadow[prop] = entry
+        end
+        entry.value = value
+        entry.verifiedAt = now
 
         if current ~= value then
             pcall(rawSet, inst, prop, value)
@@ -4326,6 +4313,10 @@ return function(Ctx)
         local l = globals.Lighting
         if not l then return end
 
+        -- One tick() sample shared by every setProp in this pass (runs twice
+        -- per frame while any lighting option is active).
+        local now = tick()
+
         if globals.SkyboxEnabled then
             enforceSkybox()
         end
@@ -4334,32 +4325,32 @@ return function(Ctx)
         if globals.SkyboxEnabled or l.FullBright or l.NoFog then
             local atmo = getAtmosphere()
             if atmo and atmosphereSnapshot then
-                setProp(atmo, "Density", 0)
-                setProp(atmo, "Offset",  0)
-                setProp(atmo, "Haze",    0)
-                setProp(atmo, "Glare",   0)
+                setProp(atmo, "Density", 0, now)
+                setProp(atmo, "Offset",  0, now)
+                setProp(atmo, "Haze",    0, now)
+                setProp(atmo, "Glare",   0, now)
             end
         end
 
         if l.FullBright then
-            setProp(Lighting, "Brightness",              2)
-            setProp(Lighting, "Ambient",                 WHITE)
-            setProp(Lighting, "OutdoorAmbient",          WHITE)
-            setProp(Lighting, "GlobalShadows",           false)
-            setProp(Lighting, "EnvironmentDiffuseScale", 1)
-            setProp(Lighting, "EnvironmentSpecularScale", 1)
+            setProp(Lighting, "Brightness",              2, now)
+            setProp(Lighting, "Ambient",                 WHITE, now)
+            setProp(Lighting, "OutdoorAmbient",          WHITE, now)
+            setProp(Lighting, "GlobalShadows",           false, now)
+            setProp(Lighting, "EnvironmentDiffuseScale", 1, now)
+            setProp(Lighting, "EnvironmentSpecularScale", 1, now)
         elseif l.Ambient then
-            setProp(Lighting, "Ambient",        l.AmbientColor)
-            setProp(Lighting, "OutdoorAmbient", l.AmbientColor)
+            setProp(Lighting, "Ambient",        l.AmbientColor, now)
+            setProp(Lighting, "OutdoorAmbient", l.AmbientColor, now)
         end
 
         if l.NoFog then
-            setProp(Lighting, "FogStart", 0)
-            setProp(Lighting, "FogEnd",   100000)
+            setProp(Lighting, "FogStart", 0, now)
+            setProp(Lighting, "FogEnd",   100000, now)
         end
 
         if l.CustomTime then
-            setProp(Lighting, "ClockTime", l.TimeValue)
+            setProp(Lighting, "ClockTime", l.TimeValue, now)
         end
     end
 
@@ -4759,6 +4750,35 @@ return function(Ctx)
         return c.v
     end
 
+    -- Hoisted out of drawCrosshair so the per-frame RenderStepped path no
+    -- longer allocates these two closures every frame. They are pure w.r.t.
+    -- their arguments plus module-stable state (State, setProp, crossGeo,
+    -- endpoint), so hoisting is behavior-identical.
+    local function setLine(idx, from, to, color, thickness)
+        local l = State.chLines[idx]
+        setProp(l, "From",      from)
+        setProp(l, "To",        to)
+        setProp(l, "Color",     color)
+        setProp(l, "Thickness", thickness)
+        setProp(l, "Visible",   true)
+    end
+
+    local function drawPair(lineIdx, ai, color, thickness, cosA, sinA, cx, cy)
+        local geo = crossGeo
+        local dx1, dy1 = geo.ax[ai], geo.ay[ai]
+        local dx2, dy2 = geo.bx[ai], geo.by[ai]
+        local rx1 = dx1 * cosA - dy1 * sinA
+        local ry1 = dx1 * sinA + dy1 * cosA
+        local rx2 = dx2 * cosA - dy2 * sinA
+        local ry2 = dx2 * sinA + dy2 * cosA
+        setLine(
+            lineIdx,
+            endpoint(lineIdx * 2 - 1, cx, cy, rx1, ry1),
+            endpoint(lineIdx * 2,     cx, cy, rx2, ry2),
+            color, thickness
+        )
+    end
+
     local function hideCrosshair()
         for i = 1, 8 do setProp(State.chLines[i], "Visible", false) end
         setProp(State.chDot,           "Visible", false)
@@ -4799,39 +4819,14 @@ return function(Ctx)
 
         updateCrossGeo(s, g)
 
-        local function setLine(idx, from, to, color, thickness)
-            local l = State.chLines[idx]
-            setProp(l, "From",      from)
-            setProp(l, "To",        to)
-            setProp(l, "Color",     color)
-            setProp(l, "Thickness", thickness)
-            setProp(l, "Visible",   true)
-        end
-
-        local geo = crossGeo
-        local function drawPair(lineIdx, ai, color, thickness)
-            local dx1, dy1 = geo.ax[ai], geo.ay[ai]
-            local dx2, dy2 = geo.bx[ai], geo.by[ai]
-            local rx1 = dx1 * cosA - dy1 * sinA
-            local ry1 = dx1 * sinA + dy1 * cosA
-            local rx2 = dx2 * cosA - dy2 * sinA
-            local ry2 = dx2 * sinA + dy2 * cosA
-            setLine(
-                lineIdx,
-                endpoint(lineIdx * 2 - 1, cx, cy, rx1, ry1),
-                endpoint(lineIdx * 2,     cx, cy, rx2, ry2),
-                color, thickness
-            )
-        end
-
         if style == "Cross" or style == "TCross" then
             local pairsToDraw = style == "TCross" and 3 or 4
             if cfg.Outline then
-                for i = 1, pairsToDraw do drawPair(i, i, ocol, thick + 2) end
+                for i = 1, pairsToDraw do drawPair(i, i, ocol, thick + 2, cosA, sinA, cx, cy) end
             else
                 for i = 1, 4 do setProp(State.chLines[i], "Visible", false) end
             end
-            for i = 1, pairsToDraw do drawPair(i + 4, i, col, thick) end
+            for i = 1, pairsToDraw do drawPair(i + 4, i, col, thick, cosA, sinA, cx, cy) end
             for i = pairsToDraw + 1, 4 do
                 setProp(State.chLines[i],     "Visible", false)
                 setProp(State.chLines[i + 4], "Visible", false)
@@ -5115,6 +5110,26 @@ local logHidden = false
 -- layout can shift, so read it live and fall back to a sane constant if the
 -- chat GUI ever moves or disappears.
 local chatGuiCache = nil
+
+-- Hoisted out of getChatBottomY's per-frame pcall so the shot-log render path
+-- (Heartbeat) no longer allocates a closure for these protected calls every
+-- frame. Bodies are byte-identical to the inline closures they replace.
+local function findChatBoxPos(chat)
+    local box = chat:FindFirstChild("TextBox")
+        or chat:FindFirstChild("ScrollingFrame")
+    if not box then
+        for _, v in ipairs(chat:GetChildren()) do
+            if v:IsA("ScrollingFrame") then box = v break end
+        end
+    end
+    if not box then return nil end
+    return box.AbsolutePosition, box.AbsoluteSize
+end
+
+local function getTextBoxSize(chat)
+    return chat.TextBox.AbsolutePosition, chat.TextBox.AbsoluteSize
+end
+
 local function getChatBottomY()
     if not chatGuiCache then
         local ok, pg = pcall(function() return LocalPlayer:FindFirstChildOfClass("PlayerGui") end)
@@ -5128,23 +5143,11 @@ local function getChatBottomY()
     end
 
     local bottom
-    local okP, pos, size = pcall(function()
-        local box = chat:FindFirstChild("TextBox")
-            or chat:FindFirstChild("ScrollingFrame")
-        if not box then
-            for _, v in ipairs(chat:GetChildren()) do
-                if v:IsA("ScrollingFrame") then box = v break end
-            end
-        end
-        if not box then return nil end
-        return box.AbsolutePosition, box.AbsoluteSize
-    end)
+    local okP, pos, size = pcall(findChatBoxPos, chat)
     if okP and pos then
         bottom = pos.Y + size.Y
         if chat:FindFirstChild("ScrollingFrame") and chat:FindFirstChild("TextBox") then
-            local okT, tpos, tsize = pcall(function()
-                return chat.TextBox.AbsolutePosition, chat.TextBox.AbsoluteSize
-            end)
+            local okT, tpos, tsize = pcall(getTextBoxSize, chat)
             if okT and tpos then bottom = math.max(bottom, tpos.Y + tsize.Y) end
         end
     end
@@ -6092,6 +6095,18 @@ return function(Ctx)
 
     local ZERO = V3(0, 0, 0)
 
+    local msqrt = math.sqrt
+    local mabs  = math.abs
+
+    -- Enum.KeyCode values are immutable singletons; hoist them out of the
+    -- per-frame input polls instead of re-resolving the enum each frame.
+    local KC_W     = Enum.KeyCode.W
+    local KC_S     = Enum.KeyCode.S
+    local KC_D     = Enum.KeyCode.D
+    local KC_A     = Enum.KeyCode.A
+    local KC_SPACE = Enum.KeyCode.Space
+    local KC_LCTRL = Enum.KeyCode.LeftControl
+
     local activeChar, activeHum, activeHrp, savedWalkSpeed, savedPlatformStand
     local heartbeatConn, anchorConn, renderConn
     local charAddedConn, charRemovingConn
@@ -6189,8 +6204,11 @@ return function(Ctx)
 
             local cam = Services.Camera
             if cam and not UserInputService:GetFocusedTextBox() then
-                local look = cam.CFrame.LookVector
-                local right = cam.CFrame.RightVector
+                -- Read CFrame once: LookVector/RightVector derive from the
+                -- same snapshot (no yield can occur between reads).
+                local camCF = cam.CFrame
+                local look = camCF.LookVector
+                local right = camCF.RightVector
 
                 local fwd = V3(look.X, 0, look.Z)
                 local rgt = V3(right.X, 0, right.Z)
@@ -6198,18 +6216,18 @@ return function(Ctx)
                 if rgt.Magnitude > 0 then rgt = rgt.Unit end
 
                 local hx, hz = 0, 0
-                if UserInputService:IsKeyDown(Enum.KeyCode.W) then hx += fwd.X; hz += fwd.Z end
-                if UserInputService:IsKeyDown(Enum.KeyCode.S) then hx -= fwd.X; hz -= fwd.Z end
-                if UserInputService:IsKeyDown(Enum.KeyCode.D) then hx += rgt.X; hz += rgt.Z end
-                if UserInputService:IsKeyDown(Enum.KeyCode.A) then hx -= rgt.X; hz -= rgt.Z end
+                if UserInputService:IsKeyDown(KC_W) then hx += fwd.X; hz += fwd.Z end
+                if UserInputService:IsKeyDown(KC_S) then hx -= fwd.X; hz -= fwd.Z end
+                if UserInputService:IsKeyDown(KC_D) then hx += rgt.X; hz += rgt.Z end
+                if UserInputService:IsKeyDown(KC_A) then hx -= rgt.X; hz -= rgt.Z end
 
-                local hMag = math.sqrt(hx * hx + hz * hz)
+                local hMag = msqrt(hx * hx + hz * hz)
                 local vx, vz = 0, 0
                 if hMag > 0 then vx = hx / hMag; vz = hz / hMag end
 
                 local vy = 0
-                if UserInputService:IsKeyDown(Enum.KeyCode.Space) then vy = 1 end
-                if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then vy = -1 end
+                if UserInputService:IsKeyDown(KC_SPACE) then vy = 1 end
+                if UserInputService:IsKeyDown(KC_LCTRL) then vy = -1 end
 
                 -- Horizontal: Humanoid:Move() - the server expects this.
                 -- Send on every direction change INCLUDING back to zero;
@@ -6230,7 +6248,7 @@ return function(Ctx)
                 if vy ~= 0 then
                     local curVel = hrp.AssemblyLinearVelocity
                     local targetY = vy * targetSpeed
-                    if math.abs(curVel.Y - targetY) > 0.5 then
+                    if mabs(curVel.Y - targetY) > 0.5 then
                         hrp.AssemblyLinearVelocity = V3(curVel.X, targetY, curVel.Z)
                     end
                 end
@@ -6417,7 +6435,10 @@ return function(Ctx)
         -- Wallbang resolves go through the same cache and budget as normal
         -- visibility; they only cost more per resolve (multi-raycast
         -- penetration loop), which WALLBANG_CAST_COST accounts for.
-        local cost = globals.Wallbang.Enabled and WALLBANG_CAST_COST or 1
+        -- Read the toggle once; it can't change between the two uses below
+        -- (no yield in between), so this is behavior-identical.
+        local wallbangOn = globals.Wallbang.Enabled
+        local cost = wallbangOn and WALLBANG_CAST_COST or 1
 
         if isAimbot then
             State.AimbotRaycastCount += cost
@@ -6432,7 +6453,7 @@ return function(Ctx)
         end
 
         local visible
-        if globals.Wallbang.Enabled then
+        if wallbangOn then
             local canHit, _, remainingDepth, _ = resolveThroughWall(camPos, pos, character)
             visible = canHit and remainingDepth > 0
         else
@@ -6491,6 +6512,10 @@ return function(Ctx)
     local setrenderproperty = type(setrenderproperty) == "function"
         and setrenderproperty
         or function(obj, prop, value) obj[prop] = value end
+
+    -- Immutable corpse-label offset; Vector3s are immutable so one shared
+    -- instance replaces a fresh V3 on every corpse (re)resolve.
+    local CORPSE_UP = V3(0, 1.5, 0)
 
     -- Reuse Drawing objects for world labels via the player_esp object pool so
     -- corpses / vehicles don't create and destroy a Drawing every spawn. Falls
@@ -6582,7 +6607,7 @@ return function(Ctx)
             Label = draw,
             Name  = corpse.Name,
             Part  = corpse.PrimaryPart,
-            WorldPos = corpse.PrimaryPart.Position + V3(0, 1.5, 0),
+            WorldPos = corpse.PrimaryPart.Position + CORPSE_UP,
             _vis  = false,
             _text = nil,
             _color = nil,
@@ -6646,9 +6671,14 @@ return function(Ctx)
             Outline      = true,
             OutlineColor = RGB(0, 0, 0),
         })
+        local vPart = resolveVehiclePart(vehicle)
         State.VehicleESPObjects[vehicle] = {
             Draw  = draw,
-            Part  = resolveVehiclePart(vehicle),
+            Part  = vPart,
+            -- Instance classes are immutable, so the BasePart check for a
+            -- resolved part never changes while that part is held; cache it
+            -- instead of re-running IsA per frame per vehicle.
+            _partOK = vPart ~= nil and vPart:IsA("BasePart"),
             _vis  = false,
             _text = nil,
             _color = nil,
@@ -6756,13 +6786,15 @@ return function(Ctx)
             local vCfg        = globals.VehicleESP
             local vMaxDist    = vCfg.MaxDistance
             local vMaxDistSq  = vMaxDist * vMaxDist
+            local vDiv        = math.max(vMaxDist, 1)
             for vehicle, data in next, State.VehicleESPObjects do
                 if not vehicle.Parent then destroyVehicleESP(vehicle); continue end
 
                 local base = data.Part
-                if not base or not base:IsA("BasePart") or not base.Parent then
+                if not base or not base.Parent or not data._partOK then
                     base = resolveVehiclePart(vehicle)
                     data.Part = base
+                    data._partOK = base ~= nil and base:IsA("BasePart")
                 end
                 if not base then
                     setVis(data, false); continue
@@ -6798,7 +6830,7 @@ return function(Ctx)
                     setVis(data, false); continue
                 end
 
-                local transQ = mfloor(clamp(distance / math.max(vMaxDist, 1), 0, 0.7) * 20) / 20
+                local transQ = mfloor(clamp(distance / vDiv, 0, 0.7) * 20) / 20
 
                 setTextCached(data, label)
                 setColorCached(data, vCfg.NameColor)
@@ -6832,7 +6864,7 @@ return function(Ctx)
                     setVis(data, false); continue
                 end
                 data.Part = part
-                data.WorldPos = part.Position + V3(0, 1.5, 0)
+                data.WorldPos = part.Position + CORPSE_UP
             end
 
             local worldPos = data.WorldPos
@@ -6850,16 +6882,22 @@ return function(Ctx)
                 setVis(data, false); continue
             end
 
+            -- Floor the distance once per corpse per frame instead of twice
+            -- (label key + label string); identical value, one sqrt/floor.
+            local dInt = 0
+            if cCfg.ShowDistance then
+                dInt = mfloor(msqrt(distSq))
+            end
             local labelKey = (cCfg.ShowName and 2 or 0) + (cCfg.ShowDistance and 1 or 0)
             if cCfg.ShowDistance then
-                labelKey = labelKey * 100000 + mfloor(msqrt(distSq))
+                labelKey = labelKey * 100000 + dInt
             end
             if labelKey ~= data._labelKey then
                 data._labelKey = labelKey
                 local nameStr = cCfg.ShowName and data.Name or ""
                 local distStr = ""
                 if cCfg.ShowDistance then
-                    distStr = " [" .. mfloor(msqrt(distSq)) .. "m]"
+                    distStr = " [" .. dInt .. "m]"
                 end
                 data._label = nameStr .. distStr
             end
@@ -6910,6 +6948,7 @@ return function(Ctx)
     local mfloor        = Ctx.Math.mfloor
     local mabs          = Ctx.Math.mabs
     local msqrt         = Ctx.Math.msqrt
+    local mmax          = math.max
     local Constants     = Ctx.Constants
     local HEALTH_TTL    = Constants.HEALTH_TTL
     local WEAPON_TTL    = Constants.WEAPON_TTL
@@ -7101,6 +7140,7 @@ return function(Ctx)
             _c             = {},
             _allHidden     = false,
             _nameText      = player.Name,
+            _uid           = player.UserId,
             _distInt       = -1,
             _distStr       = "",
             _hpInt         = -1,
@@ -7375,9 +7415,10 @@ return function(Ctx)
         end)
     end
 
-    local function getCachedHealth(player, data, ar2Char)
-        local uid = player.UserId
-        local now = tick()
+    -- `now` is supplied by the caller: UpdateESP samples tick() once per frame
+    -- and shares it with every entity instead of re-sampling per player.
+    local function getCachedHealth(player, data, ar2Char, now)
+        local uid = data._uid
         local c   = State.HealthCache[uid]
         if c and (now - c.t) < HEALTH_TTL then return c.hp, c.mhp end
 
@@ -7395,7 +7436,7 @@ return function(Ctx)
             mhp = data.Humanoid.MaxHealth
         end
 
-        mhp = math.max(mhp, 1)
+        mhp = mmax(mhp, 1)
         hp  = clamp(hp, 0, mhp)
         if c then
             c.hp, c.mhp, c.t = hp, mhp, now
@@ -7405,8 +7446,7 @@ return function(Ctx)
         return hp, mhp
     end
 
-    local function getCachedWeapon(player, character)
-        local now = tick()
+    local function getCachedWeapon(player, character, now)
         local c   = State.WeaponCache[player]
         if c and (now - c.t) < WEAPON_TTL then return c.nm, c.eq end
 
@@ -7467,7 +7507,7 @@ return function(Ctx)
         local upVec     = camCF.UpVector
         local fov       = Camera.FieldOfView
         local vTan      = math.tan(math.rad(fov * 0.5))
-        local aspect    = vpX / math.max(vpY, 1)
+        local aspect    = vpX / mmax(vpY, 1)
 
         local maxDist   = esp.MaxDistance
         local maxDistSq = maxDist * maxDist
@@ -7496,6 +7536,15 @@ return function(Ctx)
         local tracerOrigin = esp.TracerOrigin
         local nameColor   = esp.NameColor
         local hpLow, hpNorm = esp.HealthLowColor, esp.HealthNormalColor
+
+        -- Tracer origin depends only on frame-invariant values (origin mode,
+        -- viewport size, mouse position), so resolve it once per frame instead
+        -- of per player.
+        local tracerOx, tracerOy = vpX * 0.5, vpY
+        if     tracerOrigin == "Center" then tracerOx, tracerOy = vpX * 0.5, vpY * 0.5
+        elseif tracerOrigin == "Mouse"  then tracerOx, tracerOy = mousePos.X, mousePos.Y
+        elseif tracerOrigin == "Top"    then tracerOx, tracerOy = vpX * 0.5, 0
+        end
 
         for player, data in next, State.ESPObjects do
             local character = data.Character
@@ -7603,8 +7652,8 @@ return function(Ctx)
 
             local hpRatio, hpCol, hpText
             if nearRange and (showHPBar or showHPText) then
-                local ar2Char = State.AR2CharacterCache[player.UserId]
-                local hp, mhp = getCachedHealth(player, data, ar2Char)
+                local ar2Char = State.AR2CharacterCache[data._uid]
+                local hp, mhp = getCachedHealth(player, data, ar2Char, now)
                 hpRatio = hp / mhp
 
                 local bucket = mfloor(hpRatio * 20)
@@ -7638,18 +7687,34 @@ return function(Ctx)
 
             if showFilled and nearRange then
                 setColor(data, data.BoxFilled, boxColor)
-                setrenderproperty(data.BoxFilled, "PointA", V2(left, top))
-                setrenderproperty(data.BoxFilled, "PointB", V2(right, top))
-                setrenderproperty(data.BoxFilled, "PointC", V2(right, bot))
-                setrenderproperty(data.BoxFilled, "PointD", V2(left, bot))
+                -- Change-gate the quad points exactly like drawLine gates
+                -- Line.From/To: identical renders, fewer V2 allocations and
+                -- property writes while the box is stationary.
+                local fc = propCache(data, data.BoxFilled)
+                if fc.qax ~= left or fc.qay ~= top then
+                    fc.qax, fc.qay = left, top
+                    setrenderproperty(data.BoxFilled, "PointA", V2(left, top))
+                end
+                if fc.qbx ~= right or fc.qby ~= top then
+                    fc.qbx, fc.qby = right, top
+                    setrenderproperty(data.BoxFilled, "PointB", V2(right, top))
+                end
+                if fc.qcx ~= right or fc.qcy ~= bot then
+                    fc.qcx, fc.qcy = right, bot
+                    setrenderproperty(data.BoxFilled, "PointC", V2(right, bot))
+                end
+                if fc.qdx ~= left or fc.qdy ~= bot then
+                    fc.qdx, fc.qdy = left, bot
+                    setrenderproperty(data.BoxFilled, "PointD", V2(left, bot))
+                end
                 setVis(data, data.BoxFilled, true)
             else
                 setVis(data, data.BoxFilled, false)
             end
 
             if showCorner and nearRange then
-                local cw = math.max(height * 0.07, (right - left) * 0.25)
-                local ch = math.max(height * 0.07, (bot - top) * 0.25)
+                local cw = mmax(height * 0.07, (right - left) * 0.25)
+                local ch = mmax(height * 0.07, (bot - top) * 0.25)
                 drawLine(data, data.CornerTLH, left,  top, left + cw, top, cornerColor)
                 drawLine(data, data.CornerTLV, left,  top, left,  top + ch, cornerColor)
                 drawLine(data, data.CornerTRH, right, top, right - cw, top, cornerColor)
@@ -7697,7 +7762,7 @@ return function(Ctx)
             local labelY = bot + 2
 
             if showWeapon then
-                local nm = getCachedWeapon(player, character)
+                local nm = getCachedWeapon(player, character, now)
                 drawText(data, data.WeapDraw, nm, TEXT_GREY, cx, labelY)
                 labelY = labelY + 13
             else
@@ -7718,12 +7783,7 @@ return function(Ctx)
             if showTracers then
                 local rootX = topX + (botX - topX) * ROOT_FRAC
                 local rootY = topY + (botY - topY) * ROOT_FRAC
-                local ox, oy = vpX * 0.5, vpY
-                if     tracerOrigin == "Center" then ox, oy = vpX * 0.5, vpY * 0.5
-                elseif tracerOrigin == "Mouse"  then ox, oy = mousePos.X, mousePos.Y
-                elseif tracerOrigin == "Top"    then ox, oy = vpX * 0.5, 0
-                end
-                drawLine(data, data.Tracer, ox, oy, rootX, rootY, tracerColor)
+                drawLine(data, data.Tracer, tracerOx, tracerOy, rootX, rootY, tracerColor)
             else
                 setVis(data, data.Tracer, false)
             end
@@ -7827,6 +7887,9 @@ return function(Ctx)
         local chars = getCharsFolder()
         if not chars then return end
 
+        -- One timestamp per frame: every player's velocity sample shares it
+        -- instead of re-reading tick() per player.
+        local now = tick()
         for _, model in ipairs(chars:GetChildren()) do
             local player = charToPlayer[model]
             if not player or player == LocalPlayer then continue end
@@ -7838,22 +7901,21 @@ return function(Ctx)
             if not hrp then continue end
 
             local uid = player.UserId
-            local now = tick()
+            local tracker = State.VelocityTracker[uid]
 
-            if not State.VelocityTracker[uid] then
-                State.VelocityTracker[uid] = {
+            if not tracker then
+                tracker = {
                     lastPos        = hrp.Position,
                     lastTick       = now,
-                    smoothed       = V3(0, 0, 0),
-                    prevSmoothed   = V3(0, 0, 0),
+                    smoothed       = ZERO,
+                    prevSmoothed   = ZERO,
                     strafeDetected = false,
-                    accel          = V3(0, 0, 0),
+                    accel          = ZERO,
                     lastDt         = 0,
                 }
+                State.VelocityTracker[uid] = tracker
                 continue
             end
-
-            local tracker = State.VelocityTracker[uid]
             local dt      = now - tracker.lastTick
             if dt < 0.01 then continue end
 
@@ -7897,7 +7959,7 @@ return function(Ctx)
 
     local function getSmoothedVelocity(player)
         local t = State.VelocityTracker[player.UserId]
-        return t and t.smoothed or V3(0, 0, 0)
+        return t and t.smoothed or ZERO
     end
 
     local function isStrafing(player)
@@ -7953,6 +8015,8 @@ return function(Ctx)
     local ORIGIN_RADII  = { 3, 6 }
     local ORIGIN_STEPS  = 8
     local TAU           = math.pi * 2
+    -- Shared immutable zero vector (Vector3 is a value type).
+    local ZERO = V3(0, 0, 0)
 
     -- One pending KillSay connection per victim humanoid. Weak keys let
     -- destroyed humanoids (and their conns) garbage-collect.
@@ -7999,32 +8063,40 @@ return function(Ctx)
         local Characters = Workspace:FindFirstChild("Characters")
         if not Characters then return nil, nil end
 
+        -- Settings are read once for the whole scan: the loop is synchronous,
+        -- so they cannot change mid-iteration.
+        local mp        = MagicAim.part
+        local maxDist   = MagicAim.maxDist
+        local visCheck  = MagicAim.visCheck
+        local ignoreFov = MagicAim.ignoreFov
+        local fov       = MagicAim.fov
+
         for _, model in ipairs(Characters:GetChildren()) do
             local plr = Players:GetPlayerFromCharacter(model)
             if plr == LocalPlayer then continue end
             local hum = model:FindFirstChildOfClass("Humanoid")
             if not hum or hum.Health <= 0 then continue end
 
-            local part = model:FindFirstChild(MagicAim.part)
+            local part = model:FindFirstChild(mp)
                 or model:FindFirstChild("Head")
                 or model:FindFirstChild("HumanoidRootPart")
             if not part then continue end
 
             local dist3D = (part.Position - camPos).Magnitude
-            if dist3D > MagicAim.maxDist then continue end
+            if dist3D > maxDist then continue end
 
-            if MagicAim.visCheck then
+            if visCheck then
                 _magicVisFilter[1] = LocalPlayer.Character
                 _magicVisFilter[2] = model
                 MAGIC_VIS_PARAMS.FilterDescendantsInstances = _magicVisFilter
                 if Workspace:Raycast(camPos, part.Position - camPos, MAGIC_VIS_PARAMS) then continue end
             end
 
-            if not MagicAim.ignoreFov then
+            if not ignoreFov then
                 local sp, on = Camera:WorldToViewportPoint(part.Position)
                 if not on then continue end
                 local sd = (V2(sp.X, sp.Y) - mousePos).Magnitude
-                if sd > MagicAim.fov or sd >= bestDist then continue end
+                if sd > fov or sd >= bestDist then continue end
                 bestDist = sd; bestPart = part; bestModel = model
             else
                 if dist3D >= bestDist then continue end
@@ -8041,12 +8113,17 @@ return function(Ctx)
 
         if MagicAim.dropComp then
             local plr = Players:GetPlayerFromCharacter(bestModel)
-            local vel = plr and Combat.getSmoothedVelocity(plr) or V3(0, 0, 0)
+            local vel = plr and Combat.getSmoothedVelocity(plr) or ZERO
 
+            -- Invariants of the intercept loop, hoisted out of it. halfG
+            -- preserves the exact left-associated product order of the
+            -- original expression (bit-identical results).
+            local useDrop = globals.BulletDropEnabled
+            local halfG   = 0.5 * absGrav
             local tFlight = (finalPos - origin).Magnitude / speed
             for _ = 1, 64 do
                 local predicted = finalPos + vel * tFlight
-                local drop      = globals.BulletDropEnabled and (0.5 * absGrav * tFlight * tFlight) or 0
+                local drop      = useDrop and (halfG * tFlight * tFlight) or 0
                 local aimPoint  = V3(predicted.X, predicted.Y + drop, predicted.Z)
                 local newT      = (aimPoint - origin).Magnitude / speed
                 local delta     = mabs(newT - tFlight)
@@ -8055,7 +8132,7 @@ return function(Ctx)
             end
 
             local f    = finalPos + vel * tFlight
-            local drop = globals.BulletDropEnabled and (0.5 * absGrav * tFlight * tFlight) or 0
+            local drop = useDrop and (halfG * tFlight * tFlight) or 0
             finalPos   = V3(f.X, f.Y + drop, f.Z)
         end
 
@@ -8170,8 +8247,7 @@ return function(Ctx)
     end
 
     local function resolveVelocity(player, part, origin, targetPos, bulletSpeed, usePrediction)
-        local zero = V3(0, 0, 0)
-        if not usePrediction then return zero, zero end
+        if not usePrediction then return ZERO, ZERO end
 
         local root = (part.Parent and part.Parent.PrimaryPart) or part
         local okVelocity, direct = pcall(readAssemblyVelocity, root)
@@ -8180,7 +8256,7 @@ return function(Ctx)
         local tr = State.VelocityTracker[player.UserId]
         local base = direct
         if not base and tr and tr.smoothed then base = tr.smoothed end
-        if not base then return zero, zero end
+        if not base then return ZERO, ZERO end
 
         local dx = targetPos.X - origin.X
         local dy = targetPos.Y - origin.Y
@@ -8194,8 +8270,8 @@ return function(Ctx)
             clamp(base.Z, -120, 120)
         ) * predScale
 
-        local accel = (tr and tr.accel) or zero
-        if accel ~= zero then
+        local accel = (tr and tr.accel) or ZERO
+        if accel ~= ZERO then
             accel = accel * (0.35 * predScale)
             if tr.strafeDetected then accel = accel * 0.4 end
             accel = V3(
@@ -8395,6 +8471,10 @@ return function(Ctx)
         end
 
         Bullets.Fire = function(self, playerController, weaponInstance, weaponData, origin, direction, shotId)
+            -- The wrapper body never yields, so the camera position is read
+            -- once here and shared by the aim path and the tracer below.
+            local camPos = Services.Camera.CFrame.Position
+
             if State.equipAnywhere and weaponData then
                 weaponData.CanFire           = true
                 weaponData.CanFireInVehicles = true
@@ -8429,7 +8509,6 @@ return function(Ctx)
                 local usePred = perfect or globals.PredictionEnabled
                 local useDrop = perfect or globals.BulletDropEnabled
 
-                local camPos   = Services.Camera.CFrame.Position
                 local mousePos = UserInputService:GetMouseLocation()
                 local sa = globals.SilentAim
 
@@ -8481,7 +8560,7 @@ return function(Ctx)
 
             if globals.Tracer.Enabled then
                 bulletTracer(
-                    Services.Camera.CFrame.Position,
+                    camPos,
                     origin + direction * 1000,
                     globals.Tracer.Transparency,
                     globals.Tracer.Color,
@@ -9157,6 +9236,10 @@ return function(Ctx)
         zombieHealth   = 100,
     }
 
+    -- Value-object names scanned per zombie; hoisted so the pin loop does
+    -- not allocate a fresh list on every call.
+    local ZOMBIE_HEALTH_FIELDS = { "Health", "MaxHealth", "HP", "ZombieHealth", "ZombieHP" }
+
     -- ------------------------------------------------------------------
     -- Zombie health pinning
     -- ------------------------------------------------------------------
@@ -9171,7 +9254,7 @@ return function(Ctx)
         end
 
         -- Value objects (Health, MaxHealth, HP, etc.)
-        for _, name in ipairs({ "Health", "MaxHealth", "HP", "ZombieHealth", "ZombieHP" }) do
+        for _, name in ipairs(ZOMBIE_HEALTH_FIELDS) do
             local v = instance:FindFirstChild(name, true)
             if v and v:IsA("ValueBase") then
                 pcall(function() v.Value = value end)
@@ -9294,7 +9377,9 @@ return function(Ctx)
 
         local function wrappedSend(self, name, ...)
             local lname = type(name) == "string" and name:lower() or ""
-            if lname:find("melee") and lname:find("hit") then
+            -- Plain finds: "melee"/"hit" contain no pattern magic, so the
+            -- result is identical to the pattern form but skips the matcher.
+            if lname:find("melee", 1, true) and lname:find("hit", 1, true) then
                 local args = { ... }
                 -- Packet shape: WeaponId, AttackId, RayOrigin, RayDirection, Position
                 if #args >= 5 then
@@ -9544,6 +9629,10 @@ return function(Ctx)
         slideforce            = true,
         rollbias              = true,
     }
+
+    -- The full-strength camera hook returns a shared identity CFrame instead
+    -- of allocating a fresh one on every camera step (CFrame is immutable).
+    local IDENTITY_CFRAME = CFrame.new()
 
     ------------------------------------------------------------------
     -- Closure-free raw accessors (pcall(fn, ...) allocates nothing)
@@ -9899,7 +9988,7 @@ return function(Ctx)
             original = hookfunction(processor, function(...)
                 local keep = 1 - (State.noRecoilStrength or 0)
                 if keep <= 0 then
-                    return CFrame.new()
+                    return IDENTITY_CFRAME
                 end
                 local basePitch = rot[pitchKey]
                 local baseYaw   = rot[yawKey]
@@ -10468,6 +10557,10 @@ return function(Ctx)
 
     local _resolveFilter = { false, false }
     local ABS_GRAV = mabs(Constants.projectile_grav)
+    -- math.rad(0.2) is a pure constant: compute once, not per mouse move.
+    local RAD_PER_PX = math.rad(0.2)
+    -- Shared immutable zero vector (Vector3 is a value type).
+    local ZERO = V3(0, 0, 0)
 
     -- Hoisted, closure-free accessors: these run per frame while aiming, so
     -- pcall never wraps a freshly built closure. Sensitivity/zoom/ADS speed
@@ -10601,11 +10694,10 @@ return function(Ctx)
             -- sensitivity rather than silently never moving the mouse.
             sensitivity = 1
         end
-        local rad       = math.rad(0.2)
         local zoom      = getZoomMultiplier()
         local aimSpeed  = getAimSpeedFraction()
-        local fracX     = (x / rad) / zoom / aimSpeed
-        local fracY     = (y / rad) / zoom / aimSpeed
+        local fracX     = (x / RAD_PER_PX) / zoom / aimSpeed
+        local fracY     = (y / RAD_PER_PX) / zoom / aimSpeed
         pcall(mousemoverel, -fracX / sensitivity, -fracY / sensitivity)
         return true
     end
@@ -10669,6 +10761,9 @@ return function(Ctx)
         local fovSq     = aim.FOV * aim.FOV
         local maxDistSq = globals.ESP.MaxDistance * globals.ESP.MaxDistance
         local mx, my    = mousePos.X, mousePos.Y
+        -- Loop-invariant: the scan is synchronous, so this cannot flip
+        -- mid-iteration.
+        local wallbangEnabled = globals.Wallbang.Enabled
 
         for player, data in pairs(State.ESPObjects) do
             if not IsValidESPTarget(player, data) then continue end
@@ -10679,7 +10774,7 @@ return function(Ctx)
             local screenPos, onScreen = WorldToScreen(pos)
             if not onScreen then continue end
 
-            if not globals.Wallbang.Enabled and aim.VisibleOnly
+            if not wallbangEnabled and aim.VisibleOnly
                 and not IsVisible(part, data.Character, camPos, true) then
                 continue
             end
@@ -10714,6 +10809,9 @@ return function(Ctx)
             if IsValidESPTarget(State.CurrentTarget, data) then
                 local aim = globals.Aimbot
                 local preferred = aim.Priority and aim.Priority[1]
+                local modeFOV   = aim.Mode == "FOV"
+                local fovSq     = aim.FOV * aim.FOV
+                local maxDistSq = globals.ESP.MaxDistance * globals.ESP.MaxDistance
                 local needResolve = not State.CurrentTargetPart:IsDescendantOf(data.Character)
                 if not needResolve and preferred == "Head" and data.Head
                     and State.CurrentTargetPart ~= data.Head then
@@ -10731,10 +10829,10 @@ return function(Ctx)
                     local screenPos, onScreen = WorldToScreen(pos)
                     if onScreen then
                         local dx, dy = screenPos.X - mousePos.X, screenPos.Y - mousePos.Y
-                        local inFOV = aim.Mode == "FOV" and (dx * dx + dy * dy) <= aim.FOV * aim.FOV
+                        local inFOV = modeFOV and (dx * dx + dy * dy) <= fovSq
                         local ddx, ddy, ddz = pos.X - camPos.X, pos.Y - camPos.Y, pos.Z - camPos.Z
-                        local inDist = aim.Mode ~= "FOV"
-                            and (ddx * ddx + ddy * ddy + ddz * ddz) <= globals.ESP.MaxDistance * globals.ESP.MaxDistance
+                        local inDist = not modeFOV
+                            and (ddx * ddx + ddy * ddy + ddz * ddz) <= maxDistSq
                         local visible = globals.Wallbang.Enabled or not aim.VisibleOnly
                             or IsVisible(part, data.Character, camPos, true)
                         if (inFOV or inDist) and visible then
@@ -10765,7 +10863,7 @@ return function(Ctx)
         local useDrop  = globals.BulletDropEnabled
 
         if usePred or useDrop then
-            local vel = usePred and Combat.getSmoothedVelocity(target) or V3(0, 0, 0)
+            local vel = usePred and Combat.getSmoothedVelocity(target) or ZERO
             if usePred and Combat.isStrafing(target) then vel = V3(0, vel.Y, 0) end
 
             local ox, oy, oz = origin.X, origin.Y, origin.Z
@@ -10941,23 +11039,29 @@ return function(Ctx)
         local fovSq     = tb.FOV * tb.FOV
         local maxDistSq = tb.MaxDistance * tb.MaxDistance
         local mx, my    = mousePos.X, mousePos.Y
+        -- Loop-invariant triggerbot settings, read once per frame instead
+        -- of per player (the scan is synchronous).
+        local targetPart = tb.TargetPart
+        local teamCheck  = tb.TeamCheck
+        local distCheck  = tb.DistanceCheck
+        local visCheck   = tb.VisibleCheck
 
         for player, data in pairs(State.ESPObjects) do
             if player == LocalPlayer then continue end
 
             local hum = data.Humanoid
             if not (data.Character and data.Character.Parent and hum and hum.Health > 0) then continue end
-            if tb.TeamCheck and IsTeammate(player) then continue end
+            if teamCheck and IsTeammate(player) then continue end
 
             -- The common TargetParts are cached on the ESP data entry; only
             -- exotic part names pay a FindFirstChild per frame.
             local part
-            if tb.TargetPart == "Head" then
+            if targetPart == "Head" then
                 part = data.Head
-            elseif tb.TargetPart == "HumanoidRootPart" then
+            elseif targetPart == "HumanoidRootPart" then
                 part = data.Root
             else
-                part = data.Character:FindFirstChild(tb.TargetPart)
+                part = data.Character:FindFirstChild(targetPart)
             end
             if not part then
                 part = data.Root
@@ -10972,8 +11076,8 @@ return function(Ctx)
 
             local ddx, ddy, ddz = pos.X - camPos.X, pos.Y - camPos.Y, pos.Z - camPos.Z
             local distSq = ddx * ddx + ddy * ddy + ddz * ddz
-            if tb.DistanceCheck and distSq > maxDistSq then continue end
-            if tb.VisibleCheck and not IsVisible(part, data.Character, camPos, false) then continue end
+            if distCheck and distSq > maxDistSq then continue end
+            if visCheck and not IsVisible(part, data.Character, camPos, false) then continue end
 
             if distSq < bestDist then
                 bestDist = distSq
@@ -11025,7 +11129,8 @@ return function(Ctx)
     end
 
     local function MatchesKey(input)
-        return input.UserInputType == globals.Aimbot.Key or input.KeyCode == globals.Aimbot.Key
+        local key = globals.Aimbot.Key
+        return input.UserInputType == key or input.KeyCode == key
     end
 
     Combat.GetClosestPlayer = GetClosestPlayer
@@ -11527,12 +11632,6 @@ return function(Ctx)
         addToggle(WepMods, "InstantReload", "Instant Reload", false, function(v)
             State.instantReloadEnabled = v
             if v and not State.reloadHooked then Combat.hookReload() end
-        end)
-        addToggle(WepMods, "AmmoDupeEnabled", "Ammo Dupe (reload replay)", globals.AmmoDupe.Enabled, function(v)
-            globals.AmmoDupe.Enabled = v
-        end)
-        addSlider(WepMods, "AmmoDupeTimes", "Dupe Amount", 1, 10, globals.AmmoDupe.Times, function(v)
-            globals.AmmoDupe.Times = v
         end)
         addToggle(WepMods, "EquipAnywhere", "Equip in Vehicle", State.equipAnywhere, function(v)
             if Combat.applyEquipAnywhere then Combat.applyEquipAnywhere(v) end

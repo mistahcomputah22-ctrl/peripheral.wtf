@@ -11,6 +11,10 @@ return function(Ctx)
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
     local LocalPlayer       = Players.LocalPlayer
 
+    -- Mirror of Services.Camera, kept in sync by the handler below; the ESP
+    -- hot path reads this local instead of the table field.
+    local Camera = Workspace.CurrentCamera
+
     local Services = {
         Players           = Players,
         RunService        = RunService,
@@ -24,7 +28,8 @@ return function(Ctx)
     }
 
     Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-        Services.Camera = Workspace.CurrentCamera
+        Camera = Workspace.CurrentCamera
+        Services.Camera = Camera
     end)
 
     local V2 = Vector2.new
@@ -61,9 +66,13 @@ return function(Ctx)
         return speed, gravity
     end
 
+    -- Vector2 is an immutable value type, so the shared zero is identical to
+    -- a fresh V2(0, 0) on every camera-missing call.
+    local ZERO_V2 = V2(0, 0)
+
     local function WorldToScreen(pos)
-        local cam = Services.Camera
-        if not cam then return V2(0, 0), false, 0 end
+        local cam = Camera
+        if not cam then return ZERO_V2, false, 0 end
         local p, vis = cam:WorldToViewportPoint(pos)
         local z = p.Z
         return V2(p.X, p.Y), vis and z > 0, z

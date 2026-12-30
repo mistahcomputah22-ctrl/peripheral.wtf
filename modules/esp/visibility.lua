@@ -114,7 +114,10 @@ return function(Ctx)
         -- Wallbang resolves go through the same cache and budget as normal
         -- visibility; they only cost more per resolve (multi-raycast
         -- penetration loop), which WALLBANG_CAST_COST accounts for.
-        local cost = globals.Wallbang.Enabled and WALLBANG_CAST_COST or 1
+        -- Read the toggle once; it can't change between the two uses below
+        -- (no yield in between), so this is behavior-identical.
+        local wallbangOn = globals.Wallbang.Enabled
+        local cost = wallbangOn and WALLBANG_CAST_COST or 1
 
         if isAimbot then
             State.AimbotRaycastCount += cost
@@ -129,7 +132,7 @@ return function(Ctx)
         end
 
         local visible
-        if globals.Wallbang.Enabled then
+        if wallbangOn then
             local canHit, _, remainingDepth, _ = resolveThroughWall(camPos, pos, character)
             visible = canHit and remainingDepth > 0
         else

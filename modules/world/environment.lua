@@ -57,10 +57,15 @@ return function(Ctx)
     local VERIFY_INTERVAL = 0.25
     local shadowProps = setmetatable({}, { __mode = "k" })
 
-    local function setProp(inst, prop, value)
+    -- `now` is optional so per-frame callers (enforceActiveLighting) can
+    -- sample tick() once per pass instead of once per property. Cache entries
+    -- are reused in place instead of reallocated on every write; nothing else
+    -- holds a reference to an entry table.
+    local function setProp(inst, prop, value, now)
         local shadow = shadowProps[inst]
         local entry = shadow and shadow[prop]
-        local now = tick()
+
+        if not now then now = tick() end
 
         if entry and entry.value == value
             and (now - entry.verifiedAt) < VERIFY_INTERVAL then
@@ -74,7 +79,12 @@ return function(Ctx)
             shadow = {}
             shadowProps[inst] = shadow
         end
-        shadow[prop] = { value = value, verifiedAt = now }
+        if not entry then
+            entry = {}
+            shadow[prop] = entry
+        end
+        entry.value = value
+        entry.verifiedAt = now
 
         if current ~= value then
             pcall(rawSet, inst, prop, value)
@@ -365,6 +375,10 @@ return function(Ctx)
         local l = globals.Lighting
         if not l then return end
 
+        -- One tick() sample shared by every setProp in this pass (runs twice
+        -- per frame while any lighting option is active).
+        local now = tick()
+
         if globals.SkyboxEnabled then
             enforceSkybox()
         end
@@ -373,32 +387,32 @@ return function(Ctx)
         if globals.SkyboxEnabled or l.FullBright or l.NoFog then
             local atmo = getAtmosphere()
             if atmo and atmosphereSnapshot then
-                setProp(atmo, "Density", 0)
-                setProp(atmo, "Offset",  0)
-                setProp(atmo, "Haze",    0)
-                setProp(atmo, "Glare",   0)
+                setProp(atmo, "Density", 0, now)
+                setProp(atmo, "Offset",  0, now)
+                setProp(atmo, "Haze",    0, now)
+                setProp(atmo, "Glare",   0, now)
             end
         end
 
         if l.FullBright then
-            setProp(Lighting, "Brightness",              2)
-            setProp(Lighting, "Ambient",                 WHITE)
-            setProp(Lighting, "OutdoorAmbient",          WHITE)
-            setProp(Lighting, "GlobalShadows",           false)
-            setProp(Lighting, "EnvironmentDiffuseScale", 1)
-            setProp(Lighting, "EnvironmentSpecularScale", 1)
+            setProp(Lighting, "Brightness",              2, now)
+            setProp(Lighting, "Ambient",                 WHITE, now)
+            setProp(Lighting, "OutdoorAmbient",          WHITE, now)
+            setProp(Lighting, "GlobalShadows",           false, now)
+            setProp(Lighting, "EnvironmentDiffuseScale", 1, now)
+            setProp(Lighting, "EnvironmentSpecularScale", 1, now)
         elseif l.Ambient then
-            setProp(Lighting, "Ambient",        l.AmbientColor)
-            setProp(Lighting, "OutdoorAmbient", l.AmbientColor)
+            setProp(Lighting, "Ambient",        l.AmbientColor, now)
+            setProp(Lighting, "OutdoorAmbient", l.AmbientColor, now)
         end
 
         if l.NoFog then
-            setProp(Lighting, "FogStart", 0)
-            setProp(Lighting, "FogEnd",   100000)
+            setProp(Lighting, "FogStart", 0, now)
+            setProp(Lighting, "FogEnd",   100000, now)
         end
 
         if l.CustomTime then
-            setProp(Lighting, "ClockTime", l.TimeValue)
+            setProp(Lighting, "ClockTime", l.TimeValue, now)
         end
     end
 

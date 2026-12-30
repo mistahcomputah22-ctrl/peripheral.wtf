@@ -102,6 +102,26 @@ local logHidden = false
 -- layout can shift, so read it live and fall back to a sane constant if the
 -- chat GUI ever moves or disappears.
 local chatGuiCache = nil
+
+-- Hoisted out of getChatBottomY's per-frame pcall so the shot-log render path
+-- (Heartbeat) no longer allocates a closure for these protected calls every
+-- frame. Bodies are byte-identical to the inline closures they replace.
+local function findChatBoxPos(chat)
+    local box = chat:FindFirstChild("TextBox")
+        or chat:FindFirstChild("ScrollingFrame")
+    if not box then
+        for _, v in ipairs(chat:GetChildren()) do
+            if v:IsA("ScrollingFrame") then box = v break end
+        end
+    end
+    if not box then return nil end
+    return box.AbsolutePosition, box.AbsoluteSize
+end
+
+local function getTextBoxSize(chat)
+    return chat.TextBox.AbsolutePosition, chat.TextBox.AbsoluteSize
+end
+
 local function getChatBottomY()
     if not chatGuiCache then
         local ok, pg = pcall(function() return LocalPlayer:FindFirstChildOfClass("PlayerGui") end)
@@ -115,23 +135,11 @@ local function getChatBottomY()
     end
 
     local bottom
-    local okP, pos, size = pcall(function()
-        local box = chat:FindFirstChild("TextBox")
-            or chat:FindFirstChild("ScrollingFrame")
-        if not box then
-            for _, v in ipairs(chat:GetChildren()) do
-                if v:IsA("ScrollingFrame") then box = v break end
-            end
-        end
-        if not box then return nil end
-        return box.AbsolutePosition, box.AbsoluteSize
-    end)
+    local okP, pos, size = pcall(findChatBoxPos, chat)
     if okP and pos then
         bottom = pos.Y + size.Y
         if chat:FindFirstChild("ScrollingFrame") and chat:FindFirstChild("TextBox") then
-            local okT, tpos, tsize = pcall(function()
-                return chat.TextBox.AbsolutePosition, chat.TextBox.AbsoluteSize
-            end)
+            local okT, tpos, tsize = pcall(getTextBoxSize, chat)
             if okT and tpos then bottom = math.max(bottom, tpos.Y + tsize.Y) end
         end
     end

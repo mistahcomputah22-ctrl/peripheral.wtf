@@ -7,6 +7,12 @@ getgenv().textService = game:GetService"TextService"
 getgenv().inputService = game:GetService"UserInputService"
 getgenv().tweenService = game:GetService"TweenService"
 
+-- Same service objects, but closure bodies read upvalues instead of globals
+-- on every input event / RenderStepped frame. Nothing reassigns these.
+local runService = getgenv().runService
+local textService = getgenv().textService
+local inputService = getgenv().inputService
+
 if getgenv().library then
     pcall(function() getgenv().library:Unload() end)
 end
@@ -23,6 +29,18 @@ local blacklistedKeys = { --add or remove keys if you find the need to
 local whitelistedMouseinputs = { --add or remove mouse inputs if you find the need to
     Enum.UserInputType.MouseButton1,Enum.UserInputType.MouseButton2,Enum.UserInputType.MouseButton3
 }
+
+-- Tips are fixed at widget construction and font metrics never change, so
+-- each distinct tip is measured once instead of on every hover event.
+local tipWidths = {}
+local function getTipWidth(tip)
+    local w = tipWidths[tip]
+    if w == nil then
+        w = textService:GetTextSize(tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X
+        tipWidths[tip] = w
+    end
+    return w
+end
 
 --Functions
 library.round = function(num, bracket)
@@ -163,12 +181,15 @@ function library:GetConfigs()
     end
     local files = {}
     local a = 0
+    local fileext = self.fileext
+    local prefixWin = self.foldername .. "\\"
+    local prefixNix = self.foldername .. "/"
     for i, v in next, listing do
-        if type(v) == "string" and v:sub(#v - #self.fileext + 1, #v) == self.fileext then
+        if type(v) == "string" and v:sub(#v - #fileext + 1, #v) == fileext then
             a = a + 1
-            v = v:gsub(self.foldername .. "\\", "")
-            v = v:gsub(self.foldername .. "/", "")
-            v = v:gsub(self.fileext, "")
+            v = v:gsub(prefixWin, "")
+            v = v:gsub(prefixNix, "")
+            v = v:gsub(fileext, "")
             table.insert(files, a, v)
         end
     end
@@ -389,7 +410,7 @@ library.createToggle = function(option, parent)
             end
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
     end)
@@ -509,7 +530,7 @@ library.createButton = function(option, parent)
             end
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
         if input.UserInputType.Name == "MouseMovement" then
@@ -708,11 +729,15 @@ library.createSlider = function(option, parent)
         Parent = option.slider
     })
 
+    -- option.text and option.suffix never change for a slider, so the label
+    -- prefix is built once instead of on every drag event.
+    local titlePrefix = (option.text == "nil" and "" or option.text .. ": ")
+
     option.title = library:Create("TextBox", {
         Position = UDim2.new((option.sub or option.textpos) and 0.5 or 0, (option.sub or option.textpos) and 0 or 6, 0, 0),
         Size = UDim2.new(0, 0, 0, (option.sub or option.textpos) and 14 or 18),
         BackgroundTransparency = 1,
-        Text = (option.text == "nil" and "" or option.text .. ": ") .. option.value .. option.suffix,
+        Text = titlePrefix .. option.value .. option.suffix,
         TextSize = (option.sub or option.textpos) and 14 or 15,
         Font = Enum.Font.Code,
         TextColor3 = Color3.fromRGB(210, 210, 210),
@@ -741,7 +766,7 @@ library.createSlider = function(option, parent)
     option.title.Focused:connect(function()
         if not manualInput then
             option.title:ReleaseFocus()
-            option.title.Text = (option.text == "nil" and "" or option.text .. ": ") .. option.value .. option.suffix
+            option.title.Text = titlePrefix .. option.value .. option.suffix
         end
     end)
 
@@ -751,7 +776,7 @@ library.createSlider = function(option, parent)
             if tonumber(option.title.Text) then
                 option:SetValue(tonumber(option.title.Text))
             else
-                option.title.Text = (option.text == "nil" and "" or option.text .. ": ") .. option.value .. option.suffix
+                option.title.Text = titlePrefix .. option.value .. option.suffix
             end
         end
         manualInput = false
@@ -775,7 +800,7 @@ library.createSlider = function(option, parent)
             end
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
     end)
@@ -820,7 +845,7 @@ library.createSlider = function(option, parent)
         end
         library.flags[self.flag] = value
         self.value = value
-        option.title.Text = (option.text == "nil" and "" or option.text .. ": ") .. option.value .. option.suffix
+        option.title.Text = titlePrefix .. option.value .. option.suffix
         if not nocallback then
             self.callback(value)
         end
@@ -1023,7 +1048,7 @@ library.createList = function(option, parent)
         if input.UserInputType.Name == "MouseMovement" then
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
     end)
@@ -1268,7 +1293,7 @@ library.createBox = function(option, parent)
             end
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
     end)
@@ -1694,7 +1719,7 @@ library.createColor = function(option, parent)
             end
             if option.tip then
                 library.tooltip.Text = option.tip
-                library.tooltip.Size = UDim2.new(0, textService:GetTextSize(option.tip, 15, Enum.Font.Code, Vector2.new(9e9, 9e9)).X, 0, 20)
+                library.tooltip.Size = UDim2.new(0, getTipWidth(option.tip), 0, 20)
             end
         end
     end)
@@ -2442,7 +2467,7 @@ function library:AddWarning(warning)
         warning.main.Visible = true
         warning.message.Text = warning.text
 
-        repeat wait()
+        repeat task.wait()
         until answer ~= nil
         spawn(warning.Close)
         library.warning = nil
@@ -2635,7 +2660,7 @@ function library:Init()
 
     spawn(function()
         while library do
-            wait(1)
+            task.wait(1)
             pcall(function()
                 local listOption = self.options and self.options["Config List"]
                 if not listOption or type(listOption.values) ~= "table" then return end

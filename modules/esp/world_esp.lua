@@ -20,6 +20,10 @@ return function(Ctx)
         and setrenderproperty
         or function(obj, prop, value) obj[prop] = value end
 
+    -- Immutable corpse-label offset; Vector3s are immutable so one shared
+    -- instance replaces a fresh V3 on every corpse (re)resolve.
+    local CORPSE_UP = V3(0, 1.5, 0)
+
     -- Reuse Drawing objects for world labels via the player_esp object pool so
     -- corpses / vehicles don't create and destroy a Drawing every spawn. Falls
     -- back to a fresh Drawing if the pool isn't wired up yet (player_esp loads
@@ -110,7 +114,7 @@ return function(Ctx)
             Label = draw,
             Name  = corpse.Name,
             Part  = corpse.PrimaryPart,
-            WorldPos = corpse.PrimaryPart.Position + V3(0, 1.5, 0),
+            WorldPos = corpse.PrimaryPart.Position + CORPSE_UP,
             _vis  = false,
             _text = nil,
             _color = nil,
@@ -174,9 +178,14 @@ return function(Ctx)
             Outline      = true,
             OutlineColor = RGB(0, 0, 0),
         })
+        local vPart = resolveVehiclePart(vehicle)
         State.VehicleESPObjects[vehicle] = {
             Draw  = draw,
-            Part  = resolveVehiclePart(vehicle),
+            Part  = vPart,
+            -- Instance classes are immutable, so the BasePart check for a
+            -- resolved part never changes while that part is held; cache it
+            -- instead of re-running IsA per frame per vehicle.
+            _partOK = vPart ~= nil and vPart:IsA("BasePart"),
             _vis  = false,
             _text = nil,
             _color = nil,
@@ -284,13 +293,15 @@ return function(Ctx)
             local vCfg        = globals.VehicleESP
             local vMaxDist    = vCfg.MaxDistance
             local vMaxDistSq  = vMaxDist * vMaxDist
+            local vDiv        = math.max(vMaxDist, 1)
             for vehicle, data in next, State.VehicleESPObjects do
                 if not vehicle.Parent then destroyVehicleESP(vehicle); continue end
 
                 local base = data.Part
-                if not base or not base:IsA("BasePart") or not base.Parent then
+                if not base or not base.Parent or not data._partOK then
                     base = resolveVehiclePart(vehicle)
                     data.Part = base
+                    data._partOK = base ~= nil and base:IsA("BasePart")
                 end
                 if not base then
                     setVis(data, false); continue
@@ -326,7 +337,7 @@ return function(Ctx)
                     setVis(data, false); continue
                 end
 
-                local transQ = mfloor(clamp(distance / math.max(vMaxDist, 1), 0, 0.7) * 20) / 20
+                local transQ = mfloor(clamp(distance / vDiv, 0, 0.7) * 20) / 20
 
                 setTextCached(data, label)
                 setColorCached(data, vCfg.NameColor)
@@ -360,7 +371,7 @@ return function(Ctx)
                     setVis(data, false); continue
                 end
                 data.Part = part
-                data.WorldPos = part.Position + V3(0, 1.5, 0)
+                data.WorldPos = part.Position + CORPSE_UP
             end
 
             local worldPos = data.WorldPos
@@ -378,16 +389,22 @@ return function(Ctx)
                 setVis(data, false); continue
             end
 
+            -- Floor the distance once per corpse per frame instead of twice
+            -- (label key + label string); identical value, one sqrt/floor.
+            local dInt = 0
+            if cCfg.ShowDistance then
+                dInt = mfloor(msqrt(distSq))
+            end
             local labelKey = (cCfg.ShowName and 2 or 0) + (cCfg.ShowDistance and 1 or 0)
             if cCfg.ShowDistance then
-                labelKey = labelKey * 100000 + mfloor(msqrt(distSq))
+                labelKey = labelKey * 100000 + dInt
             end
             if labelKey ~= data._labelKey then
                 data._labelKey = labelKey
                 local nameStr = cCfg.ShowName and data.Name or ""
                 local distStr = ""
                 if cCfg.ShowDistance then
-                    distStr = " [" .. mfloor(msqrt(distSq)) .. "m]"
+                    distStr = " [" .. dInt .. "m]"
                 end
                 data._label = nameStr .. distStr
             end

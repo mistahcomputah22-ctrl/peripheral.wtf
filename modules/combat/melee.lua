@@ -36,6 +36,10 @@ return function(Ctx)
         zombieHealth   = 100,
     }
 
+    -- Value-object names scanned per zombie; hoisted so the pin loop does
+    -- not allocate a fresh list on every call.
+    local ZOMBIE_HEALTH_FIELDS = { "Health", "MaxHealth", "HP", "ZombieHealth", "ZombieHP" }
+
     -- ------------------------------------------------------------------
     -- Zombie health pinning
     -- ------------------------------------------------------------------
@@ -50,7 +54,7 @@ return function(Ctx)
         end
 
         -- Value objects (Health, MaxHealth, HP, etc.)
-        for _, name in ipairs({ "Health", "MaxHealth", "HP", "ZombieHealth", "ZombieHP" }) do
+        for _, name in ipairs(ZOMBIE_HEALTH_FIELDS) do
             local v = instance:FindFirstChild(name, true)
             if v and v:IsA("ValueBase") then
                 pcall(function() v.Value = value end)
@@ -173,7 +177,9 @@ return function(Ctx)
 
         local function wrappedSend(self, name, ...)
             local lname = type(name) == "string" and name:lower() or ""
-            if lname:find("melee") and lname:find("hit") then
+            -- Plain finds: "melee"/"hit" contain no pattern magic, so the
+            -- result is identical to the pattern form but skips the matcher.
+            if lname:find("melee", 1, true) and lname:find("hit", 1, true) then
                 local args = { ... }
                 -- Packet shape: WeaponId, AttackId, RayOrigin, RayDirection, Position
                 if #args >= 5 then

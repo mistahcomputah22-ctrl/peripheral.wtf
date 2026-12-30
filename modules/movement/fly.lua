@@ -32,6 +32,18 @@ return function(Ctx)
 
     local ZERO = V3(0, 0, 0)
 
+    local msqrt = math.sqrt
+    local mabs  = math.abs
+
+    -- Enum.KeyCode values are immutable singletons; hoist them out of the
+    -- per-frame input polls instead of re-resolving the enum each frame.
+    local KC_W     = Enum.KeyCode.W
+    local KC_S     = Enum.KeyCode.S
+    local KC_D     = Enum.KeyCode.D
+    local KC_A     = Enum.KeyCode.A
+    local KC_SPACE = Enum.KeyCode.Space
+    local KC_LCTRL = Enum.KeyCode.LeftControl
+
     local activeChar, activeHum, activeHrp, savedWalkSpeed, savedPlatformStand
     local heartbeatConn, anchorConn, renderConn
     local charAddedConn, charRemovingConn
@@ -129,8 +141,11 @@ return function(Ctx)
 
             local cam = Services.Camera
             if cam and not UserInputService:GetFocusedTextBox() then
-                local look = cam.CFrame.LookVector
-                local right = cam.CFrame.RightVector
+                -- Read CFrame once: LookVector/RightVector derive from the
+                -- same snapshot (no yield can occur between reads).
+                local camCF = cam.CFrame
+                local look = camCF.LookVector
+                local right = camCF.RightVector
 
                 local fwd = V3(look.X, 0, look.Z)
                 local rgt = V3(right.X, 0, right.Z)
@@ -138,18 +153,18 @@ return function(Ctx)
                 if rgt.Magnitude > 0 then rgt = rgt.Unit end
 
                 local hx, hz = 0, 0
-                if UserInputService:IsKeyDown(Enum.KeyCode.W) then hx += fwd.X; hz += fwd.Z end
-                if UserInputService:IsKeyDown(Enum.KeyCode.S) then hx -= fwd.X; hz -= fwd.Z end
-                if UserInputService:IsKeyDown(Enum.KeyCode.D) then hx += rgt.X; hz += rgt.Z end
-                if UserInputService:IsKeyDown(Enum.KeyCode.A) then hx -= rgt.X; hz -= rgt.Z end
+                if UserInputService:IsKeyDown(KC_W) then hx += fwd.X; hz += fwd.Z end
+                if UserInputService:IsKeyDown(KC_S) then hx -= fwd.X; hz -= fwd.Z end
+                if UserInputService:IsKeyDown(KC_D) then hx += rgt.X; hz += rgt.Z end
+                if UserInputService:IsKeyDown(KC_A) then hx -= rgt.X; hz -= rgt.Z end
 
-                local hMag = math.sqrt(hx * hx + hz * hz)
+                local hMag = msqrt(hx * hx + hz * hz)
                 local vx, vz = 0, 0
                 if hMag > 0 then vx = hx / hMag; vz = hz / hMag end
 
                 local vy = 0
-                if UserInputService:IsKeyDown(Enum.KeyCode.Space) then vy = 1 end
-                if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then vy = -1 end
+                if UserInputService:IsKeyDown(KC_SPACE) then vy = 1 end
+                if UserInputService:IsKeyDown(KC_LCTRL) then vy = -1 end
 
                 -- Horizontal: Humanoid:Move() - the server expects this.
                 -- Send on every direction change INCLUDING back to zero;
@@ -170,7 +185,7 @@ return function(Ctx)
                 if vy ~= 0 then
                     local curVel = hrp.AssemblyLinearVelocity
                     local targetY = vy * targetSpeed
-                    if math.abs(curVel.Y - targetY) > 0.5 then
+                    if mabs(curVel.Y - targetY) > 0.5 then
                         hrp.AssemblyLinearVelocity = V3(curVel.X, targetY, curVel.Z)
                     end
                 end

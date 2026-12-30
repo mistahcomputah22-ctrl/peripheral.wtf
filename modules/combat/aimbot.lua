@@ -26,6 +26,10 @@ return function(Ctx)
 
     local _resolveFilter = { false, false }
     local ABS_GRAV = mabs(Constants.projectile_grav)
+    -- math.rad(0.2) is a pure constant: compute once, not per mouse move.
+    local RAD_PER_PX = math.rad(0.2)
+    -- Shared immutable zero vector (Vector3 is a value type).
+    local ZERO = V3(0, 0, 0)
 
     -- Hoisted, closure-free accessors: these run per frame while aiming, so
     -- pcall never wraps a freshly built closure. Sensitivity/zoom/ADS speed
@@ -159,11 +163,10 @@ return function(Ctx)
             -- sensitivity rather than silently never moving the mouse.
             sensitivity = 1
         end
-        local rad       = math.rad(0.2)
         local zoom      = getZoomMultiplier()
         local aimSpeed  = getAimSpeedFraction()
-        local fracX     = (x / rad) / zoom / aimSpeed
-        local fracY     = (y / rad) / zoom / aimSpeed
+        local fracX     = (x / RAD_PER_PX) / zoom / aimSpeed
+        local fracY     = (y / RAD_PER_PX) / zoom / aimSpeed
         pcall(mousemoverel, -fracX / sensitivity, -fracY / sensitivity)
         return true
     end
@@ -227,6 +230,9 @@ return function(Ctx)
         local fovSq     = aim.FOV * aim.FOV
         local maxDistSq = globals.ESP.MaxDistance * globals.ESP.MaxDistance
         local mx, my    = mousePos.X, mousePos.Y
+        -- Loop-invariant: the scan is synchronous, so this cannot flip
+        -- mid-iteration.
+        local wallbangEnabled = globals.Wallbang.Enabled
 
         for player, data in pairs(State.ESPObjects) do
             if not IsValidESPTarget(player, data) then continue end
@@ -237,7 +243,7 @@ return function(Ctx)
             local screenPos, onScreen = WorldToScreen(pos)
             if not onScreen then continue end
 
-            if not globals.Wallbang.Enabled and aim.VisibleOnly
+            if not wallbangEnabled and aim.VisibleOnly
                 and not IsVisible(part, data.Character, camPos, true) then
                 continue
             end
@@ -272,6 +278,9 @@ return function(Ctx)
             if IsValidESPTarget(State.CurrentTarget, data) then
                 local aim = globals.Aimbot
                 local preferred = aim.Priority and aim.Priority[1]
+                local modeFOV   = aim.Mode == "FOV"
+                local fovSq     = aim.FOV * aim.FOV
+                local maxDistSq = globals.ESP.MaxDistance * globals.ESP.MaxDistance
                 local needResolve = not State.CurrentTargetPart:IsDescendantOf(data.Character)
                 if not needResolve and preferred == "Head" and data.Head
                     and State.CurrentTargetPart ~= data.Head then
@@ -289,10 +298,10 @@ return function(Ctx)
                     local screenPos, onScreen = WorldToScreen(pos)
                     if onScreen then
                         local dx, dy = screenPos.X - mousePos.X, screenPos.Y - mousePos.Y
-                        local inFOV = aim.Mode == "FOV" and (dx * dx + dy * dy) <= aim.FOV * aim.FOV
+                        local inFOV = modeFOV and (dx * dx + dy * dy) <= fovSq
                         local ddx, ddy, ddz = pos.X - camPos.X, pos.Y - camPos.Y, pos.Z - camPos.Z
-                        local inDist = aim.Mode ~= "FOV"
-                            and (ddx * ddx + ddy * ddy + ddz * ddz) <= globals.ESP.MaxDistance * globals.ESP.MaxDistance
+                        local inDist = not modeFOV
+                            and (ddx * ddx + ddy * ddy + ddz * ddz) <= maxDistSq
                         local visible = globals.Wallbang.Enabled or not aim.VisibleOnly
                             or IsVisible(part, data.Character, camPos, true)
                         if (inFOV or inDist) and visible then
@@ -323,7 +332,7 @@ return function(Ctx)
         local useDrop  = globals.BulletDropEnabled
 
         if usePred or useDrop then
-            local vel = usePred and Combat.getSmoothedVelocity(target) or V3(0, 0, 0)
+            local vel = usePred and Combat.getSmoothedVelocity(target) or ZERO
             if usePred and Combat.isStrafing(target) then vel = V3(0, vel.Y, 0) end
 
             local ox, oy, oz = origin.X, origin.Y, origin.Z
@@ -499,23 +508,29 @@ return function(Ctx)
         local fovSq     = tb.FOV * tb.FOV
         local maxDistSq = tb.MaxDistance * tb.MaxDistance
         local mx, my    = mousePos.X, mousePos.Y
+        -- Loop-invariant triggerbot settings, read once per frame instead
+        -- of per player (the scan is synchronous).
+        local targetPart = tb.TargetPart
+        local teamCheck  = tb.TeamCheck
+        local distCheck  = tb.DistanceCheck
+        local visCheck   = tb.VisibleCheck
 
         for player, data in pairs(State.ESPObjects) do
             if player == LocalPlayer then continue end
 
             local hum = data.Humanoid
             if not (data.Character and data.Character.Parent and hum and hum.Health > 0) then continue end
-            if tb.TeamCheck and IsTeammate(player) then continue end
+            if teamCheck and IsTeammate(player) then continue end
 
             -- The common TargetParts are cached on the ESP data entry; only
             -- exotic part names pay a FindFirstChild per frame.
             local part
-            if tb.TargetPart == "Head" then
+            if targetPart == "Head" then
                 part = data.Head
-            elseif tb.TargetPart == "HumanoidRootPart" then
+            elseif targetPart == "HumanoidRootPart" then
                 part = data.Root
             else
-                part = data.Character:FindFirstChild(tb.TargetPart)
+                part = data.Character:FindFirstChild(targetPart)
             end
             if not part then
                 part = data.Root
@@ -530,8 +545,8 @@ return function(Ctx)
 
             local ddx, ddy, ddz = pos.X - camPos.X, pos.Y - camPos.Y, pos.Z - camPos.Z
             local distSq = ddx * ddx + ddy * ddy + ddz * ddz
-            if tb.DistanceCheck and distSq > maxDistSq then continue end
-            if tb.VisibleCheck and not IsVisible(part, data.Character, camPos, false) then continue end
+            if distCheck and distSq > maxDistSq then continue end
+            if visCheck and not IsVisible(part, data.Character, camPos, false) then continue end
 
             if distSq < bestDist then
                 bestDist = distSq
@@ -583,7 +598,8 @@ return function(Ctx)
     end
 
     local function MatchesKey(input)
-        return input.UserInputType == globals.Aimbot.Key or input.KeyCode == globals.Aimbot.Key
+        local key = globals.Aimbot.Key
+        return input.UserInputType == key or input.KeyCode == key
     end
 
     Combat.GetClosestPlayer = GetClosestPlayer

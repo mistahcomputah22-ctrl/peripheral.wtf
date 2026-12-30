@@ -24,6 +24,7 @@ return function(Ctx)
     local mfloor        = Ctx.Math.mfloor
     local mabs          = Ctx.Math.mabs
     local msqrt         = Ctx.Math.msqrt
+    local mmax          = math.max
     local Constants     = Ctx.Constants
     local HEALTH_TTL    = Constants.HEALTH_TTL
     local WEAPON_TTL    = Constants.WEAPON_TTL
@@ -215,6 +216,7 @@ return function(Ctx)
             _c             = {},
             _allHidden     = false,
             _nameText      = player.Name,
+            _uid           = player.UserId,
             _distInt       = -1,
             _distStr       = "",
             _hpInt         = -1,
@@ -489,9 +491,10 @@ return function(Ctx)
         end)
     end
 
-    local function getCachedHealth(player, data, ar2Char)
-        local uid = player.UserId
-        local now = tick()
+    -- `now` is supplied by the caller: UpdateESP samples tick() once per frame
+    -- and shares it with every entity instead of re-sampling per player.
+    local function getCachedHealth(player, data, ar2Char, now)
+        local uid = data._uid
         local c   = State.HealthCache[uid]
         if c and (now - c.t) < HEALTH_TTL then return c.hp, c.mhp end
 
@@ -509,7 +512,7 @@ return function(Ctx)
             mhp = data.Humanoid.MaxHealth
         end
 
-        mhp = math.max(mhp, 1)
+        mhp = mmax(mhp, 1)
         hp  = clamp(hp, 0, mhp)
         if c then
             c.hp, c.mhp, c.t = hp, mhp, now
@@ -519,8 +522,7 @@ return function(Ctx)
         return hp, mhp
     end
 
-    local function getCachedWeapon(player, character)
-        local now = tick()
+    local function getCachedWeapon(player, character, now)
         local c   = State.WeaponCache[player]
         if c and (now - c.t) < WEAPON_TTL then return c.nm, c.eq end
 
@@ -581,7 +583,7 @@ return function(Ctx)
         local upVec     = camCF.UpVector
         local fov       = Camera.FieldOfView
         local vTan      = math.tan(math.rad(fov * 0.5))
-        local aspect    = vpX / math.max(vpY, 1)
+        local aspect    = vpX / mmax(vpY, 1)
 
         local maxDist   = esp.MaxDistance
         local maxDistSq = maxDist * maxDist
@@ -610,6 +612,15 @@ return function(Ctx)
         local tracerOrigin = esp.TracerOrigin
         local nameColor   = esp.NameColor
         local hpLow, hpNorm = esp.HealthLowColor, esp.HealthNormalColor
+
+        -- Tracer origin depends only on frame-invariant values (origin mode,
+        -- viewport size, mouse position), so resolve it once per frame instead
+        -- of per player.
+        local tracerOx, tracerOy = vpX * 0.5, vpY
+        if     tracerOrigin == "Center" then tracerOx, tracerOy = vpX * 0.5, vpY * 0.5
+        elseif tracerOrigin == "Mouse"  then tracerOx, tracerOy = mousePos.X, mousePos.Y
+        elseif tracerOrigin == "Top"    then tracerOx, tracerOy = vpX * 0.5, 0
+        end
 
         for player, data in next, State.ESPObjects do
             local character = data.Character
@@ -717,8 +728,8 @@ return function(Ctx)
 
             local hpRatio, hpCol, hpText
             if nearRange and (showHPBar or showHPText) then
-                local ar2Char = State.AR2CharacterCache[player.UserId]
-                local hp, mhp = getCachedHealth(player, data, ar2Char)
+                local ar2Char = State.AR2CharacterCache[data._uid]
+                local hp, mhp = getCachedHealth(player, data, ar2Char, now)
                 hpRatio = hp / mhp
 
                 local bucket = mfloor(hpRatio * 20)
@@ -752,18 +763,34 @@ return function(Ctx)
 
             if showFilled and nearRange then
                 setColor(data, data.BoxFilled, boxColor)
-                setrenderproperty(data.BoxFilled, "PointA", V2(left, top))
-                setrenderproperty(data.BoxFilled, "PointB", V2(right, top))
-                setrenderproperty(data.BoxFilled, "PointC", V2(right, bot))
-                setrenderproperty(data.BoxFilled, "PointD", V2(left, bot))
+                -- Change-gate the quad points exactly like drawLine gates
+                -- Line.From/To: identical renders, fewer V2 allocations and
+                -- property writes while the box is stationary.
+                local fc = propCache(data, data.BoxFilled)
+                if fc.qax ~= left or fc.qay ~= top then
+                    fc.qax, fc.qay = left, top
+                    setrenderproperty(data.BoxFilled, "PointA", V2(left, top))
+                end
+                if fc.qbx ~= right or fc.qby ~= top then
+                    fc.qbx, fc.qby = right, top
+                    setrenderproperty(data.BoxFilled, "PointB", V2(right, top))
+                end
+                if fc.qcx ~= right or fc.qcy ~= bot then
+                    fc.qcx, fc.qcy = right, bot
+                    setrenderproperty(data.BoxFilled, "PointC", V2(right, bot))
+                end
+                if fc.qdx ~= left or fc.qdy ~= bot then
+                    fc.qdx, fc.qdy = left, bot
+                    setrenderproperty(data.BoxFilled, "PointD", V2(left, bot))
+                end
                 setVis(data, data.BoxFilled, true)
             else
                 setVis(data, data.BoxFilled, false)
             end
 
             if showCorner and nearRange then
-                local cw = math.max(height * 0.07, (right - left) * 0.25)
-                local ch = math.max(height * 0.07, (bot - top) * 0.25)
+                local cw = mmax(height * 0.07, (right - left) * 0.25)
+                local ch = mmax(height * 0.07, (bot - top) * 0.25)
                 drawLine(data, data.CornerTLH, left,  top, left + cw, top, cornerColor)
                 drawLine(data, data.CornerTLV, left,  top, left,  top + ch, cornerColor)
                 drawLine(data, data.CornerTRH, right, top, right - cw, top, cornerColor)
@@ -811,7 +838,7 @@ return function(Ctx)
             local labelY = bot + 2
 
             if showWeapon then
-                local nm = getCachedWeapon(player, character)
+                local nm = getCachedWeapon(player, character, now)
                 drawText(data, data.WeapDraw, nm, TEXT_GREY, cx, labelY)
                 labelY = labelY + 13
             else
@@ -832,12 +859,7 @@ return function(Ctx)
             if showTracers then
                 local rootX = topX + (botX - topX) * ROOT_FRAC
                 local rootY = topY + (botY - topY) * ROOT_FRAC
-                local ox, oy = vpX * 0.5, vpY
-                if     tracerOrigin == "Center" then ox, oy = vpX * 0.5, vpY * 0.5
-                elseif tracerOrigin == "Mouse"  then ox, oy = mousePos.X, mousePos.Y
-                elseif tracerOrigin == "Top"    then ox, oy = vpX * 0.5, 0
-                end
-                drawLine(data, data.Tracer, ox, oy, rootX, rootY, tracerColor)
+                drawLine(data, data.Tracer, tracerOx, tracerOy, rootX, rootY, tracerColor)
             else
                 setVis(data, data.Tracer, false)
             end
