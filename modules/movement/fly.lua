@@ -1,23 +1,17 @@
 --!optimize 2
 --!nocheck
 
--- AR2 fly rewrite: Humanoid-driven movement bypass with proper respawn handling.
+-- AR2 ladder fly: invisible climbable part + climbing state bypass.
 --
--- Strategy: work WITH the Humanoid controller instead of fighting the physics
--- solver (CFrame/velocity writes get validated and rolled back = rubberband).
+-- Strategy: exploit AR2's ladder climbing system to achieve flight.
 --
---   * PlatformStand = false (Humanoid stays in control of movement)
---   * WalkSpeed = Fly.Speed (overridden every frame so MoveSpeedSpring can't
---     brake us back to ~16-24)
---   * Humanoid:Move(direction, true) every frame (Roblox's own humanoid
---     movement, which the server expects and accepts)
---   * Vertical: only touch AssemblyLinearVelocity.Y when Space/Ctrl is held,
---     and only when the value actually changes (avoids constant velocity writes
---     that trigger anti-cheat)
---   * CharacterAdded listener: fly transfers cleanly to the new character after
---     death/respawn instead of relying on frame-polling to notice
+--   * Create invisible part (Transparency=1, CanCollide=false) tagged "ClimbPart"
+--   * Mount it using the game's own TryClimbing system
+--   * Set humanoid.Climbing = true to trigger climbing state + animations
+--   * Move the fake ladder to fly the character around
 --
--- The goal is the most "legitimate" movement method available client-side.
+-- The character appears to be climbing a ladder but moves freely in 3D space
+-- because we control the ladder's position every frame.
 
 return function(Ctx)
     local Services         = Ctx.Services
@@ -26,6 +20,7 @@ return function(Ctx)
     local UserInputService = Services.UserInputService
     local globals          = Ctx.globals
     local V3               = Ctx.Math.V3
+    local CollectionService = game:GetService("CollectionService")
 
     local Fly = Ctx.Fly or {}
     Ctx.Fly = Fly
@@ -35,8 +30,7 @@ return function(Ctx)
     local msqrt = math.sqrt
     local mabs  = math.abs
 
-    -- Enum.KeyCode values are immutable singletons; hoist them out of the
-    -- per-frame input polls instead of re-resolving the enum each frame.
+    -- Enum.KeyCode values are immutable singletons
     local KC_W     = Enum.KeyCode.W
     local KC_S     = Enum.KeyCode.S
     local KC_D     = Enum.KeyCode.D
@@ -44,20 +38,16 @@ return function(Ctx)
     local KC_SPACE = Enum.KeyCode.Space
     local KC_LCTRL = Enum.KeyCode.LeftControl
 
-    local activeChar, activeHum, activeHrp, savedWalkSpeed, savedPlatformStand
-    local heartbeatConn, anchorConn, renderConn
+    local activeChar, activeHum, activeHrp
+    local fakeLadder, fakeClimbPart
+    local heartbeatConn, renderConn
     local charAddedConn, charRemovingConn
-    local nextOwnerCheck = 0
-    -- Last direction we fed Humanoid:Move(). Move() is persistent - if we stop
-    -- calling it, the Humanoid keeps walking in the old direction, so we must
-    -- explicitly re-send zero when the keys are released.
-    local lastMoveX, lastMoveZ = 0, 0
+    local isMounted = false
 
     local function getCharacter()
         local char = LocalPlayer.Character
         if not char or not char.Parent then return nil end
 
-        -- Fast path: already tracking this character and it's alive.
         if char == activeChar and activeHum and activeHum.Parent
             and activeHrp and activeHrp.Parent and activeHum.Health > 0 then
             return char, activeHum, activeHrp
@@ -70,79 +60,126 @@ return function(Ctx)
         return char, hum, hrp
     end
 
+    local function createFakeLadder()
+        if fakeClimbPart and fakeClimbPart.Parent then return end
+
+        -- Create invisible climbable part
+        fakeClimbPart = Instance.new("Part")
+        fakeClimbPart.Name = "FakeLadderClimbPart"
+        fakeClimbPart.Size = V3(2, 10, 2)
+        fakeClimbPart.Transparency = 1
+        fakeClimbPart.CanCollide = false
+        fakeClimbPart.Anchored = true
+        fakeClimbPart.CanTouch = false
+        fakeClimbPart.CanQuery = false
+
+        -- Tag it so the game recognizes it as climbable
+        CollectionService:AddTag(fakeClimbPart, "ClimbPart")
+
+        -- Create fake ladder entity structure
+        fakeLadder = {
+            ClimbPart = fakeClimbPart,
+            Instance = fakeClimbPart,
+            Id = "FakeLadder_" .. tostring(math.random(10000, 99999))
+        }
+
+        fakeClimbPart.Parent = workspace
+    end
+
+    local function destroyFakeLadder()
+        if fakeClimbPart and fakeClimbPart.Parent then
+            CollectionService:RemoveTag(fakeClimbPart, "ClimbPart")
+            fakeClimbPart:Destroy()
+        end
+        fakeLadder = nil
+        fakeClimbPart = nil
+        isMounted = false
+    end
+
+    local function mountLadder(hum, hrp)
+        if isMounted then return end
+
+        createFakeLadder()
+
+        -- Position ladder in front of character
+        local offset = hrp.CFrame * CFrame.new(0, 0, -3)
+        fakeClimbPart.CFrame = offset
+
+        -- Mount using the game's climbing system
+        -- The TryClimbing function expects a ladder object with ClimbPart
+        pcall(function()
+            hum:TryClimbing(fakeLadder)
+        end)
+
+        -- Force climbing state if TryClimbing didn't work
+        if not hum.Climbing then
+            hum.Climbing = true
+            hum.Ladder = fakeLadder
+            hum.Mounting = false
+        end
+
+        isMounted = true
+    end
+
+    local function dismountLadder(hum)
+        if not isMounted then return end
+
+        pcall(function()
+            if hum and hum.Parent then
+                hum.Climbing = false
+                hum.Ladder = nil
+                hum.Mounting = false
+                hum:Dismount()
+            end
+        end)
+
+        destroyFakeLadder()
+    end
+
     local function disconnectWatchers()
         if heartbeatConn then heartbeatConn:Disconnect() heartbeatConn = nil end
-        if anchorConn then anchorConn:Disconnect() anchorConn = nil end
         if renderConn then renderConn:Disconnect() renderConn = nil end
     end
 
     local function restore()
         disconnectWatchers()
 
-        if activeHum and activeHum.Parent then
-            pcall(function()
-                if savedWalkSpeed ~= nil then activeHum.WalkSpeed = savedWalkSpeed end
-                if savedPlatformStand ~= nil then activeHum.PlatformStand = savedPlatformStand end
-            end)
+        local _, hum, _ = getCharacter()
+        if hum and hum.Parent then
+            dismountLadder(hum)
         end
 
-        activeChar, activeHum, activeHrp, savedWalkSpeed, savedPlatformStand = nil, nil, nil, nil, nil
-    end
-
-    local function stopMovement()
-        local _, hum, hrp = getCharacter()
-        if hrp and not (hum and hum.SeatPart) then
-            -- Let physics carry momentum naturally; zeroing velocity causes a
-            -- hard stop that the server rolls back (rubberband). Only cancel
-            -- the persistent Humanoid move direction so we stop steering.
-            pcall(function()
-                hum:Move(ZERO, true)
-                hrp.AssemblyAngularVelocity = ZERO
-            end)
-            lastMoveX, lastMoveZ = 0, 0
-        end
+        activeChar, activeHum, activeHrp = nil, nil, nil
     end
 
     local function startWatchers(hrp)
-        lastMoveX, lastMoveZ = 0, 0
-        -- Heartbeat: network ownership + anchored clearance only (cheap).
+        -- Heartbeat: keep ladder position synced and maintain climbing state
         heartbeatConn = RunService.Heartbeat:Connect(function()
-            if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Parent then return end
+            if not globals.Fly.Enabled or not isMounted or not fakeClimbPart or not fakeClimbPart.Parent then return end
 
-            local now = os.clock()
-            if now >= nextOwnerCheck then
-                nextOwnerCheck = now + 1.0
-                if hrp.Anchored then pcall(function() hrp.Anchored = false end) end
-                local okOwner, owner = pcall(function() return hrp:GetNetworkOwner() end)
-                if not okOwner or owner ~= LocalPlayer then
-                    pcall(function() hrp:SetNetworkOwner(LocalPlayer) end)
-                end
+            local _, hum, hrp = getCharacter()
+            if not hum or not hrp then return end
+
+            -- Ensure climbing state is maintained
+            if not hum.Climbing then
+                hum.Climbing = true
+                hum.Ladder = fakeLadder
             end
+
+            -- Update ladder position to follow character (with offset for climbing pose)
+            local targetCF = hrp.CFrame * CFrame.new(0, 0, -2)
+            fakeClimbPart.CFrame = targetCF
         end)
 
-        anchorConn = hrp:GetPropertyChangedSignal("Anchored"):Connect(function()
-            if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Anchored then return end
-            pcall(function() hrp.Anchored = false end)
-        end)
-
-        -- Fly movement: Humanoid-driven horizontal + Y-velocity vertical.
+        -- RenderStepped: handle movement input
         renderConn = RunService.RenderStepped:Connect(function(dt)
-            if not globals.Fly.Enabled or activeHrp ~= hrp or not hrp.Parent then return end
+            if not globals.Fly.Enabled or not isMounted then return end
 
-            -- Keep Humanoid in control (no PlatformStand), but override its
-            -- WalkSpeed so the game's MoveSpeedSpring can't brake us.
-            local targetSpeed = globals.Fly.Speed or 60
-            if activeHum.WalkSpeed ~= targetSpeed then
-                activeHum.WalkSpeed = targetSpeed
-            end
-            if activeHum.PlatformStand then
-                activeHum.PlatformStand = false
-            end
+            local _, hum, hrp = getCharacter()
+            if not hum or not hrp then return end
 
             local cam = Services.Camera
             if cam and not UserInputService:GetFocusedTextBox() then
-                -- Read CFrame once: LookVector/RightVector derive from the
-                -- same snapshot (no yield can occur between reads).
                 local camCF = cam.CFrame
                 local look = camCF.LookVector
                 local right = camCF.RightVector
@@ -166,28 +203,19 @@ return function(Ctx)
                 if UserInputService:IsKeyDown(KC_SPACE) then vy = 1 end
                 if UserInputService:IsKeyDown(KC_LCTRL) then vy = -1 end
 
-                -- Horizontal: Humanoid:Move() - the server expects this.
-                -- Send on every direction change INCLUDING back to zero;
-                -- Move() is persistent, so skipping the zero write means we
-                -- keep gliding in the last direction after releasing keys.
-                if hMag > 0 then
-                    if lastMoveX ~= vx or lastMoveZ ~= vz then
-                        activeHum:Move(V3(vx, 0, vz), true)
-                        lastMoveX, lastMoveZ = vx, vz
-                    end
-                elseif lastMoveX ~= 0 or lastMoveZ ~= 0 then
-                    activeHum:Move(ZERO, true)
-                    lastMoveX, lastMoveZ = 0, 0
-                end
+                -- Move the ladder to move the character
+                local speed = globals.Fly.Speed or 60
+                local moveDir = V3(vx * speed * dt, vy * speed * dt, vz * speed * dt)
 
-                -- Vertical: only write velocity when actively moving up/down,
-                -- and only when the value changes (avoids constant writes).
-                if vy ~= 0 then
-                    local curVel = hrp.AssemblyLinearVelocity
-                    local targetY = vy * targetSpeed
-                    if mabs(curVel.Y - targetY) > 0.5 then
-                        hrp.AssemblyLinearVelocity = V3(curVel.X, targetY, curVel.Z)
-                    end
+                if moveDir.Magnitude > 0 then
+                    local newCF = fakeClimbPart.CFrame + moveDir
+                    fakeClimbPart.CFrame = newCF
+
+                    -- Also move the character directly to ensure smooth movement
+                    local charOffset = newCF * CFrame.new(0, 0, 2)
+                    pcall(function()
+                        hrp.CFrame = charOffset
+                    end)
                 end
             end
         end)
@@ -200,48 +228,45 @@ return function(Ctx)
         if activeChar == c and activeHrp == hrp then return end
         restore()
         activeChar, activeHum, activeHrp = c, hum, hrp
-        savedWalkSpeed = hum.WalkSpeed
-        savedPlatformStand = hum.PlatformStand
+        mountLadder(hum, hrp)
         startWatchers(hrp)
     end
 
     function Fly.disable()
         globals.Fly.Enabled = false
-        stopMovement()
         disconnectWatchers()
         restore()
     end
 
     function Fly.update()
         if not globals.Fly.Enabled then
-            if activeChar then stopMovement(); disconnectWatchers(); restore() end
+            if activeChar then disconnectWatchers(); restore() end
             return
         end
 
         local char, hum, hrp = getCharacter()
         if not char then
-            -- Character dead or missing: release watchers but stay enabled so
-            -- we re-attach on respawn via CharacterAdded.
             if activeChar then disconnectWatchers(); restore() end
             return
         end
 
         if hum.SeatPart then
-            if activeChar then stopMovement(); disconnectWatchers(); restore() end
+            if activeChar then disconnectWatchers(); restore() end
             return
         end
 
         if activeChar ~= char or activeHrp ~= hrp then
             restore()
             activeChar, activeHum, activeHrp = char, hum, hrp
-            savedWalkSpeed = hum.WalkSpeed
-            savedPlatformStand = hum.PlatformStand
+            mountLadder(hum, hrp)
             startWatchers(hrp)
+        elseif not isMounted then
+            -- Re-mount if we lost the mount state
+            mountLadder(hum, hrp)
         end
     end
 
-    -- Wire up respawn: when the character dies and respawns, re-enable fly on
-    -- the new character so it doesn't stop working after death.
+    -- Wire up respawn
     charAddedConn = LocalPlayer.CharacterAdded:Connect(function()
         if globals.Fly.Enabled then
             enableOnChar(LocalPlayer.Character)
