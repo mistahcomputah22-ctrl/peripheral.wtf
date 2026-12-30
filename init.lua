@@ -6081,12 +6081,13 @@ return function(Ctx)
 
     local activeChar, activeHum, activeHrp
     local charWrapper
+    local CharactersClass  -- Reference to Characters class for TryClimbing
     local fakeLadder, fakeClimbPart
     local heartbeatConn, renderConn, mountCheckConn
     local charAddedConn, charRemovingConn
     local isMounted = false
     local mountCompleted = false
-    local savedEquippedItem = nil  -- Store weapon before mount, re-equip after
+    local savedEquippedItem = nil
 
     local msqrt = math.sqrt
 
@@ -6098,7 +6099,7 @@ return function(Ctx)
     local KC_SPACE = Enum.KeyCode.Space
     local KC_LCTRL = Enum.KeyCode.LeftControl
 
-    -- Get the game's character wrapper for the local player
+    -- Get the game's character wrapper and Characters class
     local function getCharWrapper()
         local Framework = game:GetService("ReplicatedFirst").Framework
         if not Framework then return nil end
@@ -6111,6 +6112,10 @@ return function(Ctx)
 
         local playerWrapper = Players.get()
         if not playerWrapper then return nil end
+
+        -- Cache Characters class for TryClimbing
+        CharactersClass = Classes.Characters
+
         return playerWrapper.Character
     end
 
@@ -6133,9 +6138,10 @@ return function(Ctx)
     local function createFakeLadder()
         if fakeClimbPart and fakeClimbPart.Parent then return end
 
+        -- Make climbPart very tall (1000 studs) so vertical bounds are never hit
         fakeClimbPart = Instance.new("Part")
         fakeClimbPart.Name = "FakeLadderClimbPart"
-        fakeClimbPart.Size = V3(2, 10, 2)
+        fakeClimbPart.Size = V3(2, 1000, 2)
         fakeClimbPart.Transparency = 1
         fakeClimbPart.CanCollide = false
         fakeClimbPart.Anchored = true
@@ -6211,9 +6217,12 @@ return function(Ctx)
         -- We want reference ~2 studs in front, within 3-stud LadderMountDistance
         fakeClimbPart.CFrame = hrp.CFrame * CFrame.new(0, 0, 3)
 
+        -- Call TryClimbing via Characters class (static method style)
         local success = false
         pcall(function()
-            if charWrapper.TryClimbing then
+            if CharactersClass and CharactersClass.TryClimbing then
+                success = CharactersClass.TryClimbing(charWrapper, fakeLadder)
+            elseif charWrapper.TryClimbing then
                 success = charWrapper:TryClimbing(fakeLadder)
             end
         end)
@@ -6235,6 +6244,8 @@ return function(Ctx)
             pcall(function()
                 if charWrapper.Dismount then
                     charWrapper:Dismount()
+                elseif CharactersClass and CharactersClass.Dismount then
+                    CharactersClass.Dismount(charWrapper)
                 end
             end)
         end
@@ -6255,6 +6266,7 @@ return function(Ctx)
         dismountLadder()
         activeChar, activeHum, activeHrp = nil, nil, nil
         charWrapper = nil
+        CharactersClass = nil
         savedEquippedItem = nil
     end
 
@@ -6292,8 +6304,11 @@ return function(Ctx)
                 return
             end
 
-            -- Input: MoveVector.Z controls vertical on ladder (game uses Z * -1)
-            -- Horizontal: we move fake ClimbPart, game's ParkourAlign follows
+            -- Input:
+            -- - Horizontal (WASD): move fake ClimbPart, game's ParkourAlign follows
+            -- - Vertical (Space/Ctrl): MoveVector.Z with INVERTED sign (game uses Z * -1)
+            --   Space (UP)    -> MoveVector.Z = -1
+            --   Ctrl (DOWN)   -> MoveVector.Z =  1
             local cam = Services.Camera
             local noTextBox = not UserInputService:GetFocusedTextBox()
 
@@ -6317,16 +6332,15 @@ return function(Ctx)
                 local moveX, moveZ = 0, 0
                 if hMag > 0 then moveX = hx / hMag; moveZ = hz / hMag end
 
-                local moveZ_Ladder = 0  -- Game uses MoveVector.Z for vertical (Space/Ctrl)
-                if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = 1 end
-                if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = -1 end
+                -- Game's climbing: vertical speed = MoveVector.Z * -1 * climbSpeed * 0.7
+                -- So we INVERT: Space(UP) = -1, Ctrl(DOWN) = 1
+                local moveZ_Ladder = 0
+                if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = -1 end
+                if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = 1 end
 
-                -- Game's climbing: vertical speed = MoveVector.Z * climbSpeed * 0.7
-                -- We set MoveVector.Z for vertical, X/Y are ignored for ladder
                 charWrapper.MoveVector = V3(0, 0, moveZ_Ladder)
 
-                -- Move fake ClimbPart horizontally - game's physics moves character to follow
-                -- Speed: 25 studs/s horizontal
+                -- Move fake ClimbPart horizontally (25 studs/s)
                 if fakeClimbPart and fakeClimbPart.Parent then
                     local horizMove = V3(moveX * 25, 0, moveZ * 25) * dt
                     if horizMove.Magnitude > 0 then
