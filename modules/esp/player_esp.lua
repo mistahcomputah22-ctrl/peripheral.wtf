@@ -19,7 +19,6 @@ return function(Ctx)
     local LocalPlayer   = Services.LocalPlayer
     local clamp         = Ctx.Math.clamp
     local V2            = Ctx.Math.V2
-    local V3            = Ctx.Math.V3
     local RGB           = Ctx.Math.RGB
     local mfloor        = Ctx.Math.mfloor
     local mabs          = Ctx.Math.mabs
@@ -616,13 +615,23 @@ return function(Ctx)
         local nameColor   = esp.NameColor
         local hpLow, hpNorm = esp.HealthLowColor, esp.HealthNormalColor
 
+        -- Frame-invariant projection constants, hoisted out of the player loop.
+        -- tan/aspect/division are computed once per frame instead of per player.
+        local vpXHalf = vpX * 0.5
+        local vpYHalf = vpY * 0.5
+        local fovRad  = math.rad(Camera.FieldOfView)
+        local tanHf   = math.tan(fovRad * 0.5)
+        local invTan  = 1 / tanHf
+        local scaleX  = vpXHalf / (tanHf * (vpX / mmax(vpY, 1)))
+        local scaleY  = vpYHalf * invTan
+
         -- Tracer origin depends only on frame-invariant values (origin mode,
         -- viewport size, mouse position), so resolve it once per frame instead
         -- of per player.
-        local tracerOx, tracerOy = vpX * 0.5, vpY
-        if     tracerOrigin == "Center" then tracerOx, tracerOy = vpX * 0.5, vpY * 0.5
+        local tracerOx, tracerOy = vpXHalf, vpY
+        if     tracerOrigin == "Center" then tracerOx, tracerOy = vpXHalf, vpYHalf
         elseif tracerOrigin == "Mouse"  then tracerOx, tracerOy = mousePos.X, mousePos.Y
-        elseif tracerOrigin == "Top"    then tracerOx, tracerOy = vpX * 0.5, 0
+        elseif tracerOrigin == "Top"    then tracerOx, tracerOy = vpXHalf, 0
         end
 
         for player, data in next, State.ESPObjects do
@@ -666,6 +675,7 @@ return function(Ctx)
 
             -- Project the root to screen with distance-based throttling and manual projection.
             -- Close players update every frame; distant players update every 3 frames.
+            -- Uses scalar math (no Vector3 allocations) and frame-hoisted tan/aspect constants.
             local nearRange = distSq <= FAR_RENDER_LIMIT_SQ
             local throttleInterval = nearRange and 0 or 0.05 -- ~3 frames at 60fps
 
@@ -674,46 +684,43 @@ return function(Ctx)
                 data._nextW2V = now + throttleInterval
 
                 -- Manual projection using camera-relative coordinates (faster than WorldToViewportPoint)
-                local topPos = V3(rootPos.X, rootPos.Y + TOP_OFF, rootPos.Z)
-                local rel = topPos - camPos
-                local camCF = Camera.CFrame
-                local camLook = camCF.LookVector
-                local camRight = camCF.RightVector
-                local camUp = camCF.UpVector
+                -- Camera vectors are frame-hoisted (lookVec, rightVec, upVec); no CFrame re-read.
+                local ty = rootPos.Y + TOP_OFF
+                local rlx = rootPos.X - camPos.X
+                local rly = ty - camPos.Y
+                local rlz = rootPos.Z - camPos.Z
 
-                -- Project onto camera axes
-                local z = rel.X * camLook.X + rel.Y * camLook.Y + rel.Z * camLook.Z
+                local z = rlx * lookVec.X + rly * lookVec.Y + rlz * lookVec.Z
                 if z <= 0 then
                     hideAll(data); continue
                 end
 
-                local x = rel.X * camRight.X + rel.Y * camRight.Y + rel.Z * camRight.Z
-                local y = rel.X * camUp.X + rel.Y * camUp.Y + rel.Z * camUp.Z
+                local x = rlx * rightVec.X + rly * rightVec.Y + rlz * rightVec.Z
+                local y = rlx * upVec.X + rly * upVec.Y + rlz * upVec.Z
 
-                -- Convert to screen coordinates
-                local fovRad = math.rad(Camera.FieldOfView)
-                local tanHalfFov = math.tan(fovRad * 0.5)
-                local aspectRatio = vpX / vpY
-
-                topX = vpX * 0.5 + (x / (z * tanHalfFov * aspectRatio)) * vpX * 0.5
-                topY = vpY * 0.5 - (y / (z * tanHalfFov)) * vpY * 0.5
+                -- Convert to screen coordinates using hoisted scale constants.
+                topX = vpXHalf + x * scaleX / z
+                topY = vpYHalf - y * scaleY / z
 
                 data._cachedTop = { X = topX, Y = topY }
 
                 botX, botY = topX, topY
                 if nearRange or showDist or showWeapon or showTracers then
-                    local botPos = V3(rootPos.X, rootPos.Y - BOT_OFF, rootPos.Z)
-                    local botRel = botPos - camPos
-                    local botZ = botRel.X * camLook.X + botRel.Y * camLook.Y + botRel.Z * camLook.Z
+                    local bty = rootPos.Y - BOT_OFF
+                    local brlx = rootPos.X - camPos.X
+                    local brly = bty - camPos.Y
+                    local brlz = rootPos.Z - camPos.Z
+
+                    local botZ = brlx * lookVec.X + brly * lookVec.Y + brlz * lookVec.Z
                     if botZ <= 0 then
                         hideAll(data); continue
                     end
 
-                    local botXWorld = botRel.X * camRight.X + botRel.Y * camRight.Y + botRel.Z * camRight.Z
-                    local botYWorld = botRel.X * camUp.X + botRel.Y * camUp.Y + botRel.Z * camUp.Z
+                    local botXWorld = brlx * rightVec.X + brly * rightVec.Y + brlz * rightVec.Z
+                    local botYWorld = brlx * upVec.X + brly * upVec.Y + brlz * upVec.Z
 
-                    botX = vpX * 0.5 + (botXWorld / (botZ * tanHalfFov * aspectRatio)) * vpX * 0.5
-                    botY = vpY * 0.5 - (botYWorld / (botZ * tanHalfFov)) * vpY * 0.5
+                    botX = vpXHalf + botXWorld * scaleX / botZ
+                    botY = vpYHalf - botYWorld * scaleY / botZ
                     data._cachedBot = { X = botX, Y = botY }
                 end
             elseif data._cachedTop then

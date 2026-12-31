@@ -26,6 +26,10 @@ return function(Ctx)
 
     local _resolveFilter = { false, false }
     local ABS_GRAV = mabs(Constants.projectile_grav)
+
+    -- Per-player target-part cache keyed by aim priority. Avoids FindFirstChild
+    -- on every player every frame; invalidated when the part is no longer parented.
+    local _aimPartCache = setmetatable({}, { __mode = "k" })
     -- math.rad(0.2) is a pure constant: compute once, not per mouse move.
     local RAD_PER_PX = math.rad(0.2)
     -- Shared immutable zero vector (Vector3 is a value type).
@@ -176,11 +180,31 @@ return function(Ctx)
 
         local priority = globals.Aimbot.Priority
         local preferred = priority and priority[1]
-        if preferred == "Head" and data.Head then return data.Head end
-        if preferred == "HumanoidRootPart" and data.Root then return data.Root end
+
+        -- Cache resolved part per (data, priority) to avoid FindFirstChild every frame.
+        local cache = _aimPartCache[data]
+        if not cache then
+            cache = {}
+            _aimPartCache[data] = cache
+        end
+        local cachedKey = preferred or "Head"
+        local cached = cache[cachedKey]
+        if cached and cached.Parent then return cached end
+
+        if preferred == "Head" and data.Head then
+            cache[cachedKey] = data.Head
+            return data.Head
+        end
+        if preferred == "HumanoidRootPart" and data.Root then
+            cache[cachedKey] = data.Root
+            return data.Root
+        end
         if type(preferred) == "string" then
             local chosen = data.Character:FindFirstChild(preferred)
-            if chosen and chosen:IsA("BasePart") then return chosen end
+            if chosen and chosen:IsA("BasePart") then
+                cache[cachedKey] = chosen
+                return chosen
+            end
         end
 
         origin = origin or Services.Camera.CFrame.Position
@@ -194,11 +218,16 @@ return function(Ctx)
             local part = data.Character:FindFirstChild(name)
             if part and part:IsA("BasePart") then
                 local hit = workspace:Raycast(origin, part.Position - origin, rp)
-                if not hit then return part end
+                if not hit then
+                    cache[cachedKey] = part
+                    return part
+                end
                 if hit.Distance > bestD then bestD = hit.Distance; best = part end
             end
         end
-        return best or data.Head or data.Root
+        local result = best or data.Head or data.Root
+        cache[cachedKey] = result
+        return result
     end
 
     local function IsValidESPTarget(player, data)
