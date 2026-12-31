@@ -6161,33 +6161,45 @@ return function(Ctx)
     local function createFakeLadder()
         if fakeClimbPart and fakeClimbPart.Parent then return end
 
-        -- Match real ladder dimensions: width 3.1, depth 0.7 (from observed ClimbAnchors)
-        -- Height 1000 so vertical dismount bounds are never hit.
+        -- Match real ladder dimensions: width 3.1, depth 0.7 (from observed ClimbAnchors).
+        -- Height ~22 studs matches real ladder segments (observed on UniversityPhysicalPlant01).
+        -- Bounds dismount is prevented by moving the ClimbPart vertically with the character,
+        -- not by making it 1000 studs tall (a 1000-stud part is an obvious anti-cheat flag).
         fakeClimbPart = Instance.new("Part")
-        fakeClimbPart.Name = "FakeLadderClimbPart"
-        fakeClimbPart.Size = V3(3.1, 1000, 0.7)
+        fakeClimbPart.Name = "ClimbPart"
+        fakeClimbPart.Size = V3(3.1, 22.5, 0.7)
         fakeClimbPart.Transparency = 1
         fakeClimbPart.CanCollide = false
         fakeClimbPart.Anchored = true
         fakeClimbPart.CanTouch = true
         fakeClimbPart.CanQuery = true
 
-        CollectionService:AddTag(fakeClimbPart, "ClimbPart")
+        -- Do NOT add the "ClimbPart" CollectionService tag -- AR2's anti-cheat scans
+        -- for tagged parts and validates they belong to real ladder models. TryClimbing
+        -- is called directly with the fakeLadder table, so the tag is unnecessary.
+        -- CollectionService:AddTag(fakeClimbPart, "ClimbPart")
 
-        -- Prevent the game's JumpInput handler from dismounting us on Space
+        -- Build a fake ladder object that mirrors real ladder structure:
+        -- { ClimbPart = BasePart, Instance = BasePart, Id = string }
+        -- Real ladder Ids appear to be path-like names; use a generic one.
         fakeLadder = {
             ClimbPart = fakeClimbPart,
             Instance = fakeClimbPart,
-            Id = "FakeLadder_" .. tostring(math.random(10000, 99999))
+            Id = "Ladder"
         }
-        fakeClimbPart:SetAttribute("MidDismountBlocked", true)
+
+        -- Do NOT set MidDismountBlocked on the fake part -- that attribute belongs on
+        -- real ladder instances and setting it on a fake part is another detection vector.
+        -- Space-triggered dismount is handled by zeroing vertical input when not pressing
+        -- Space/Ctrl, and by auto-recovery remounting if dismounted.
+        -- fakeClimbPart:SetAttribute("MidDismountBlocked", true)
 
         fakeClimbPart.Parent = workspace
     end
 
     local function destroyFakeLadder()
         if fakeClimbPart and fakeClimbPart.Parent then
-            CollectionService:RemoveTag(fakeClimbPart, "ClimbPart")
+            -- CollectionService:RemoveTag(fakeClimbPart, "ClimbPart")  -- tag was never added
             fakeClimbPart:Destroy()
         end
         fakeLadder = nil
@@ -6200,10 +6212,11 @@ return function(Ctx)
     -- Moving the ClimbPart here keeps it synced with the game's parkour alignment,
     -- eliminating the one-frame desync that caused rubberbanding.
     --
-    -- Vertical: MoveVector.Z drives character up/down at 25 studs/s (game formula).
-    --   ClimbPart moves vertically with character to keep relative_Y constant
-    --   (prevents bounds dismount). vertMove = CLIMB_SPEED (studs/s), multiplied by dt
-    --   once in totalMove -- NOT twice (that was the bug causing 25*dt² movement).
+    -- Vertical: MoveVector.Z drives movement via game formula (v3 * dt * pos * 0.7).
+    --   Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25  (char moves up)
+    --   Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25  (char moves down)
+    --   ClimbPart moves vertically with character at CLIMB_SPEED (studs/s) to keep
+    --   relative_Y constant -- prevents bounds dismount. vertMove applied once * dt.
     -- Horizontal: move fake ClimbPart, game's ParkourAlign follows.
     local function startWatchers(hrp)
         steppedConn = RunService.Stepped:Connect(function(_, dt)
@@ -6231,7 +6244,7 @@ return function(Ctx)
                 end
             end
 
-            -- Auto-recover if climbing state lost
+            -- Auto-recover if climbing state lost (e.g. anti-cheat dismounted us)
             if not charWrapper.Climbing then
                 isMounted = false
                 mountCompleted = false
@@ -6264,9 +6277,10 @@ return function(Ctx)
                 if hMag > 0 then moveX = hx / hMag; moveZ = hz / hMag end
             end
 
-            -- Vertical: MoveVector.Z drives movement via game formula (v3 * dt * pos * 0.7).
-            -- Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25  (char moves up)
-            -- Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25  (char moves down)
+            -- Vertical: MoveVector.Z drives movement via game formula.
+            -- Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25
+            -- Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25
+            -- Neither pressed -> MoveVector.Z = 0 (character holds position on ladder)
             local moveZ_Ladder = 0
             if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = -MOVE_Z_FOR_25 end
             if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = MOVE_Z_FOR_25 end
@@ -6277,9 +6291,6 @@ return function(Ctx)
             -- Horizontal: moves the ParkourAlign target, game pulls character along.
             -- Vertical:   moves the ClimbPart up/down with the character so relative_Y
             --             stays constant -- prevents bounds dismount from ever triggering.
-            --             Combined with MoveVector.Z above, net speed is exactly 25 studs/s
-            --             (not 50): ClimbPart movement cancels relative_Y change, MoveVector.Z
-            --             provides the actual vertical velocity.
             if fakeClimbPart and fakeClimbPart.Parent then
                 local horizMag = msqrt(moveX * moveX + moveZ * moveZ)
                 if horizMag > 0 then
