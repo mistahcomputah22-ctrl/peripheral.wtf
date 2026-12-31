@@ -6075,12 +6075,23 @@ end
 -- Weapon preservation: never calls TryClimbing, so the game never
 -- auto-unequips the equipped item. Gun, reload, shoot all work normally.
 --
--- Anti-cheat safety:
---   * Packet hook sanitizes StateReport data BEFORE encryption:
---     - LadderId = ""            (we don't use ladders)
---     - RootVelocity clamped     (no abnormal velocity from direct drive)
---     - MoveVector clamped to ±1 (normal input range)
---   * rawset() bypasses __newindex protection on read-only PacketsLib table
+-- Encode pipeline (ReplicatedStorage.Client.Libraries.Packets):
+--   items.Encode(key, dataTable, cryptSeed)
+--     -> encodeWith(layout, dataTable, cryptSeed, noteItem)
+--       -> serialize fields into buffer -> write checksum -> write nonce
+--       -> encrypt with XOR cipher -> return buffer
+--   Call site: v1:Encode("StateReport", v2, u267) then u31:Send("Character State Report", v3)
+--
+-- Anti-cheat (ReplicatedStorage.Client.Libraries.Telemetry):
+--   SetAudit sets auditCaller -> isOurs(caller) check -> note(13) for non-game callers
+--   Check() detects: function tampering -> note(10), unfrozen tables -> note(14),
+--   config hash change -> note(12), executor env -> note(15)
+--   All notes -> u19:Note(key) -> Packets notes item -> affects reports checksum
+--
+-- Countermeasures:
+--   * table.freeze(PacketsLib) after hooking -> prevents note(14) from unfrozen table
+--   * Stub Telemetry.Check -> prevents note(10/12/14) from Check()
+--   * rawset() bypasses __newindex protection on read-only PacketsLib
 --   * Sanitized copy of data table (not in-place mutation, data may be readonly)
 
 return function(Ctx)
@@ -6146,8 +6157,30 @@ return function(Ctx)
     -- Packet hook: sanitize StateReport data before encryption.
     -- Uses rawset to bypass __newindex protection on read-only PacketsLib.
     -- Builds a sanitized copy of data instead of mutating in place.
+    -- After hooking, table.freeze() prevents Telemetry.Check from flagging
+    -- the modified table (note 14). Telemetry.Check is stubbed separately.
     local PacketsLib = nil
     local originalPacketsEncode = nil
+    local telemetryStubbed = false
+
+    local function stubTelemetry()
+        if telemetryStubbed then return end
+        local ok, tel = pcall(function()
+            local Framework = game:GetService("ReplicatedFirst").Framework
+            if not Framework then return nil end
+            local ok2, req = pcall(function() return require(Framework) end)
+            if not ok2 or not req then return nil end
+            local requireFn = req.require
+            if not requireFn then return nil end
+            local ok3, t = pcall(function() return requireFn("Libraries", "Telemetry") end)
+            if not ok3 or not t then return nil end
+            return t
+        end)
+        if ok and tel and tel.Check then
+            rawset(tel, "Check", function() end)
+            telemetryStubbed = true
+        end
+    end
 
     local function hookPacketsEncode()
         if PacketsLib then
@@ -6199,6 +6232,10 @@ return function(Ctx)
         end
 
         rawset(PacketsLib, "Encode", newEncode)
+        -- Freeze the table so Telemetry.Check's table.isfrozen check passes
+        -- (prevents note(14) from unfrozen-table detection)
+        pcall(function() table.freeze(PacketsLib) end)
+        stubTelemetry()
     end
 
     local function unhookPacketsEncode()
