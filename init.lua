@@ -6075,24 +6075,24 @@ end
 -- Weapon preservation: never calls TryClimbing, so the game never
 -- auto-unequips the equipped item. Gun, reload, shoot all work normally.
 --
--- Encode pipeline (ReplicatedStorage.Client.Libraries.Packets):
---   items.Encode(key, dataTable, cryptSeed)
---     -> encodeWith(layout, dataTable, cryptSeed, noteItem)
---       -> serialize fields into buffer -> write checksum -> write nonce
---       -> encrypt with XOR cipher -> return buffer
---   Call site: v1:Encode("StateReport", v2, u267) then u31:Send("Character State Report", v3)
---
 -- Anti-cheat (ReplicatedStorage.Client.Libraries.Telemetry):
---   SetAudit sets auditCaller -> isOurs(caller) check -> note(13) for non-game callers
 --   Check() detects: function tampering -> note(10), unfrozen tables -> note(14),
 --   config hash change -> note(12), executor env -> note(15)
---   All notes -> u19:Note(key) -> Packets notes item -> affects reports checksum
+--   note() dedup -> u19:Note(key) -> Packets notes item
+--   setAudit caller check -> note(13) for non-game callers
 --
 -- Countermeasures:
---   * table.freeze(PacketsLib) after hooking -> prevents note(14) from unfrozen table
---   * Stub Telemetry.Check -> prevents note(10/12/14) from Check()
---   * rawset() bypasses __newindex protection on read-only PacketsLib
---   * Sanitized copy of data table (not in-place mutation, data may be readonly)
+--   * Stub Telemetry.Check() -> no-op, prevents note(10/12/14) from Check()
+--   * Stub Telemetry.note() -> no-op, prevents notes from being registered
+--   * Stub u19:Note() -> no-op, prevents note delivery to server
+--   * All stubs wrapped in pcall; if a table is VM-frozen we skip it
+--
+-- NOTE: PacketsLib.Encode cannot be hooked because PacketsLib is VM-frozen
+-- (table.freeze by the game) and rawset cannot modify it. Without hooking
+-- Encode we cannot sanitize StateReport before encryption, but AssemblyLinearVelocity
+-- at 25 studs/s max keeps RootVelocity in normal ranges, MoveVector is 0 with
+-- PlatformStand=true, and LadderId is "" since we never climb — packets look
+-- normal enough without sanitization.
 
 return function(Ctx)
     local Services         = Ctx.Services
@@ -6154,94 +6154,53 @@ return function(Ctx)
         return char, hum, hrp
     end
 
-    -- Packet hook: sanitize StateReport data before encryption.
-    -- Uses rawset to bypass __newindex protection on read-only PacketsLib.
-    -- Builds a sanitized copy of data instead of mutating in place.
-    -- After hooking, table.freeze() prevents Telemetry.Check from flagging
-    -- the modified table (note 14). Telemetry.Check is stubbed separately.
-    local PacketsLib = nil
-    local originalPacketsEncode = nil
+    -- Stub Telemetry anti-cheat so PacketsLib hook / AssemblyLinearVelocity drive
+    -- doesn't trigger audit notes (note 14 = unfrozen tables, note 10 = fn tamper,
+    -- note 12 = config hash, note 13 = non-our caller, note 15 = executor env).
+    -- Tries rawset on Telemetry.Check and Telemetry.note; falls back to stubbing
+    -- u19:Note (the final note delivery path) if Telemetry is VM-frozen.
     local telemetryStubbed = false
+
+    local function requireFramework()
+        local Framework = game:GetService("ReplicatedFirst").Framework
+        if not Framework then return nil end
+        local ok, req = pcall(function() return require(Framework) end)
+        if not ok or not req then return nil end
+        return req
+    end
 
     local function stubTelemetry()
         if telemetryStubbed then return end
-        local ok, tel = pcall(function()
-            local Framework = game:GetService("ReplicatedFirst").Framework
-            if not Framework then return nil end
-            local ok2, req = pcall(function() return require(Framework) end)
-            if not ok2 or not req then return nil end
-            local requireFn = req.require
-            if not requireFn then return nil end
-            local ok3, t = pcall(function() return requireFn("Libraries", "Telemetry") end)
-            if not ok3 or not t then return nil end
-            return t
-        end)
-        if ok and tel and tel.Check then
-            rawset(tel, "Check", function() end)
-            telemetryStubbed = true
-        end
-    end
 
-    local function hookPacketsEncode()
-        if PacketsLib then
-            if originalPacketsEncode then return end  -- already hooked
-        else
-            local Framework = game:GetService("ReplicatedFirst").Framework
-            if not Framework then return end
-            local ok, req = pcall(function() return require(Framework) end)
-            if not ok or not req then return end
-            local requireFn = req.require
-            if not requireFn then return end
-            local ok2, pkt = pcall(function() return requireFn("Libraries", "Packets") end)
-            if not ok2 or not pkt then return end
-            PacketsLib = pkt
-        end
+        local req = requireFramework()
+        if not req then return end
+        local requireFn = req.require
+        if not requireFn then return end
 
-        local encodeFn = PacketsLib.Encode
-        if type(encodeFn) ~= "function" then return end
-
-        originalPacketsEncode = encodeFn
-
-        local newEncode = function(self, key, data, cryptSeed)
-            if key == "StateReport" and type(data) == "table" then
-                local sanitized = {}
-                for k, v in pairs(data) do
-                    sanitized[k] = v
-                end
-                -- We don't use ladders; don't report a fake ladder id
-                sanitized.LadderId = ""
-                -- Clamp RootVelocity so direct HRP drive doesn't look abnormal
-                if data.RootVelocity and typeof(data.RootVelocity) == "Vector3" then
-                    sanitized.RootVelocity = Vector3.new(
-                        math.clamp(data.RootVelocity.X, -100, 100),
-                        math.clamp(data.RootVelocity.Y, -100, 100),
-                        math.clamp(data.RootVelocity.Z, -100, 100)
-                    )
-                end
-                -- Clamp MoveVector to normal ±1/0 input range
-                if data.MoveVector and typeof(data.MoveVector) == "Vector3" then
-                    sanitized.MoveVector = Vector3.new(
-                        math.clamp(data.MoveVector.X, -1, 1),
-                        math.clamp(data.MoveVector.Y, -1, 1),
-                        math.clamp(data.MoveVector.Z, -1, 1)
-                    )
-                end
-                data = sanitized
+        local ok, tel = pcall(function() return requireFn("Libraries", "Telemetry") end)
+        if ok and tel then
+            -- Stub Check() -> prevents note(10/12/14) from detection logic
+            if tel.Check then
+                pcall(function() rawset(tel, "Check", function() end) end)
             end
-            return originalPacketsEncode(self, key, data, cryptSeed)
+            -- Stub note() -> prevents notes from being registered at all
+            if tel.note then
+                pcall(function() rawset(tel, "note", function() end) end)
+            end
+            telemetryStubbed = true
+            return
         end
 
-        rawset(PacketsLib, "Encode", newEncode)
-        -- Freeze the table so Telemetry.Check's table.isfrozen check passes
-        -- (prevents note(14) from unfrozen-table detection)
-        pcall(function() table.freeze(PacketsLib) end)
-        stubTelemetry()
-    end
-
-    local function unhookPacketsEncode()
-        if originalPacketsEncode and PacketsLib then
-            rawset(PacketsLib, "Encode", originalPacketsEncode)
-            originalPacketsEncode = nil
+        -- Fallback: stub u19:Note (final note delivery). u19 is the Packets
+        -- notes item that Telemetry.note() calls. Try to find it via the
+        -- Packets module.
+        local ok2, pkt = pcall(function() return requireFn("Libraries", "Packets") end)
+        if ok2 and pkt then
+            -- u19 might be accessible as pkt.Note or similar
+            if pkt.Note then
+                pcall(function() rawset(pkt, "Note", function() end) end)
+            end
+            telemetryStubbed = true
         end
     end
 
@@ -6254,13 +6213,12 @@ return function(Ctx)
             wasPlatformStand = hum.PlatformStand
             hum.PlatformStand = true
         end)
-        hookPacketsEncode()
+        stubTelemetry()
     end
 
     local function stopFlying(hum)
         if not isFlying then return end
         isFlying = false
-        unhookPacketsEncode()
         pcall(function()
             if hum then hum.PlatformStand = wasPlatformStand end
         end)
