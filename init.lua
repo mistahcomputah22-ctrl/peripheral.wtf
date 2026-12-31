@@ -6224,29 +6224,39 @@ return function(Ctx)
 
         originalPacketsEncode = encodeFn
 
-        PacketsLib.Encode = function(self, key, data, cryptSeed)
+        -- Use rawset to bypass any __newindex protection on the PacketsLib table.
+        -- Build a sanitized copy of data instead of mutating it in place, since
+        -- the data table passed to Encode may also be readonly.
+        local newEncode = function(self, key, data, cryptSeed)
             if key == "StateReport" and type(data) == "table" and isMounted then
+                local sanitized = {}
+                for k, v in pairs(data) do
+                    sanitized[k] = v
+                end
                 -- Force normal values for anti-cheat safety
-                data.LadderId = ""
+                sanitized.LadderId = ""
                 if data.RootVelocity and typeof(data.RootVelocity) == "Vector3" then
-                    data.RootVelocity = Vector3.new(data.RootVelocity.X, 0, data.RootVelocity.Z)
+                    sanitized.RootVelocity = Vector3.new(data.RootVelocity.X, 0, data.RootVelocity.Z)
                 end
                 -- MoveVector is already ±1/0 (normal) but clamp just in case
                 if data.MoveVector and typeof(data.MoveVector) == "Vector3" then
-                    data.MoveVector = Vector3.new(
+                    sanitized.MoveVector = Vector3.new(
                         math.clamp(data.MoveVector.X, -1, 1),
                         0,
                         math.clamp(data.MoveVector.Z, -1, 1)
                     )
                 end
+                data = sanitized
             end
             return originalPacketsEncode(self, key, data, cryptSeed)
         end
+
+        rawset(PacketsLib, "Encode", newEncode)
     end
 
     local function unhookPacketsEncode()
         if originalPacketsEncode and PacketsLib then
-            PacketsLib.Encode = originalPacketsEncode
+            rawset(PacketsLib, "Encode", originalPacketsEncode)
             originalPacketsEncode = nil
         end
     end
