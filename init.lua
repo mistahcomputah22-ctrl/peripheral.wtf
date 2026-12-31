@@ -6064,22 +6064,23 @@ end
 --!optimize 2
 --!nocheck
 
--- AR2 fly: direct HumanoidRootPart CFrame movement.
--- Replaces the ladder-climb approach which had inherent rubberbanding from
--- one-frame desync between the game's characterPhysicsStep (Stepped) and our
--- ClimbPart movement (also Stepped). Direct CFrame has no game physics to
--- fight with, so there is no rubberbanding, no climb-bounds limit, and no
--- ceiling blocking upward movement.
+-- AR2 fly: drive HumanoidRootPart AssemblyLinearVelocity.
+-- Replaces direct CFrame (teleports HRP, fights physics, gets detected)
+-- and the ladder-climb approach (Stepped desync caused rubberbanding).
 --
--- Weapon preservation: we never call TryClimbing, so the game never
+-- Driving hrp.AssemblyLinearVelocity lets the physics engine interpolate
+-- smoothly without teleporting. PlatformStand stops the Humanoid from
+-- applying its own movement/gravity forces so our velocity sticks.
+--
+-- Weapon preservation: never calls TryClimbing, so the game never
 -- auto-unequips the equipped item. Gun, reload, shoot all work normally.
 --
 -- Anti-cheat safety:
---   * Packet hook sanitizes StateReport before encryption:
+--   * Packet hook sanitizes StateReport data BEFORE encryption:
 --     - LadderId = ""            (we don't use ladders)
---     - RootVelocity clamped     (no abnormal velocity from direct CFrame)
+--     - RootVelocity clamped     (no abnormal velocity from direct drive)
 --     - MoveVector clamped to ±1 (normal input range)
---   * rawset() bypasses __newindex protection on the read-only PacketsLib table
+--   * rawset() bypasses __newindex protection on read-only PacketsLib table
 --   * Sanitized copy of data table (not in-place mutation, data may be readonly)
 
 return function(Ctx)
@@ -6111,7 +6112,7 @@ return function(Ctx)
 
     local msqrt = math.sqrt
 
-    -- Get the game's character wrapper (used only for optional state)
+    -- Get the game's character wrapper (optional, for future use)
     local function getCharWrapper()
         local Framework = game:GetService("ReplicatedFirst").Framework
         if not Framework then return nil end
@@ -6176,7 +6177,7 @@ return function(Ctx)
                 end
                 -- We don't use ladders; don't report a fake ladder id
                 sanitized.LadderId = ""
-                -- Clamp RootVelocity so direct CFrame movement doesn't look abnormal
+                -- Clamp RootVelocity so direct HRP drive doesn't look abnormal
                 if data.RootVelocity and typeof(data.RootVelocity) == "Vector3" then
                     sanitized.RootVelocity = Vector3.new(
                         math.clamp(data.RootVelocity.X, -100, 100),
@@ -6207,11 +6208,11 @@ return function(Ctx)
         end
     end
 
-    local function startFlying(hum, hrp)
+    local function startFlying(hum)
         if isFlying then return end
         isFlying = true
-        -- PlatformStand prevents the Humanoid from applying its own physics
-        -- and fighting our direct CFrame changes.
+        -- PlatformStand stops the Humanoid from applying its own physics
+        -- (gravity, friction, movement) so our AssemblyLinearVelocity sticks.
         pcall(function()
             wasPlatformStand = hum.PlatformStand
             hum.PlatformStand = true
@@ -6253,13 +6254,14 @@ return function(Ctx)
         end
 
         if not isFlying then
-            startFlying(hum, hrp)
+            startFlying(hum)
         end
 
+        -- Compute input direction (camera-relative horizontal, world vertical)
+        local moveX, moveY, moveZ = 0, 0, 0
         local cam = Services.Camera
         local noTextBox = not UserInputService:GetFocusedTextBox()
 
-        local moveX, moveY, moveZ = 0, 0, 0
         if cam and noTextBox then
             local camCF = cam.CFrame
             local look = camCF.LookVector
@@ -6279,14 +6281,15 @@ return function(Ctx)
         if UserInputService:IsKeyDown(KC_SPACE) then moveY = 1 end
         if UserInputService:IsKeyDown(KC_LCTRL) then moveY = -1 end
 
+        -- Normalize and scale to FLY_SPEED
         local velocity = V3(moveX, moveY, moveZ)
         local mag = msqrt(velocity.X * velocity.X + velocity.Y * velocity.Y + velocity.Z * velocity.Z)
         if mag > 0 then
             velocity = V3(velocity.X / mag, velocity.Y / mag, velocity.Z / mag) * FLY_SPEED
         end
 
-        -- Direct CFrame: no game physics, no rubberbanding, no climb bounds.
-        hrp.CFrame = hrp.CFrame + V3(velocity.X * dt, velocity.Y * dt, velocity.Z * dt)
+        -- Drive HRP via AssemblyLinearVelocity -- physics interpolates, no teleport
+        hrp.AssemblyLinearVelocity = V3(velocity.X, velocity.Y, velocity.Z)
     end
 
     local function connectWatchers()
