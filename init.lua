@@ -6071,6 +6071,8 @@ end
 --   * MoveVector.Z = ±1 (normal range, not ±2.232 which gets flagged in StateReport packets)
 --   * MoveSpeedSpring:GetPosition() hooked to ~35.714 while climbing (not sent in packets)
 --     giving exactly 25 studs/s via the game's own formula: 1 * 35.714 * 0.7 = 25
+--   * Packets.Encode hook forces normal StateReport values while climbing:
+--     LadderId = "", RootVelocity vertical = 0, MoveVector clamped to ±1
 --   * No CollectionService tag on fake part (AR2 anti-cheat scans tagged parts)
 --   * Real ClimbPart dimensions V3(3.1,22.5,0.7) (1000-stud part is an obvious flag)
 --   * Generic Id "Ladder", no MidDismountBlocked attribute (both are detection vectors)
@@ -6110,6 +6112,10 @@ return function(Ctx)
     local mountCompleted = false
     local savedEquippedItem = nil
     local originalGetPosition = nil  -- Hooked MoveSpeedSpring:GetPosition
+
+    -- Packet hook state
+    local PacketsLib = nil
+    local originalPacketsEncode = nil
 
     local msqrt = math.sqrt
 
@@ -6183,13 +6189,66 @@ return function(Ctx)
     end
 
     local function unhookSpring()
-        if originalGetPosition and fakeClimbPart and fakeClimbPart.Parent then
+        if originalGetPosition then
             local spring = charWrapper and charWrapper.MoveSpeedSpring
             if spring then
                 spring.GetPosition = originalGetPosition
             end
         end
         originalGetPosition = nil
+    end
+
+    -- Hook PacketsLib.Encode to force normal StateReport values while climbing.
+    -- We modify the data table BEFORE it's encrypted with the correct crypt key,
+    -- so the server receives a valid packet with normal fields:
+    --   LadderId = ""         (not reporting a fake ladder)
+    --   RootVelocity.Z = 0    (no abnormal vertical velocity)
+    --   MoveVector = ±1/0     (normal input range)
+    local function hookPacketsEncode()
+        if PacketsLib then
+            if originalPacketsEncode then return end  -- already hooked
+        else
+            local Framework = game:GetService("ReplicatedFirst").Framework
+            if not Framework then return end
+            local ok, req = pcall(function() return require(Framework) end)
+            if not ok or not req then return end
+            local requireFn = req.require
+            if not requireFn then return end
+            local ok2, pkt = pcall(function() return requireFn("Libraries", "Packets") end)
+            if not ok2 or not pkt then return end
+            PacketsLib = pkt
+        end
+
+        local encodeFn = PacketsLib.Encode
+        if type(encodeFn) ~= "function" then return end
+
+        originalPacketsEncode = encodeFn
+
+        PacketsLib.Encode = function(self, key, data, cryptSeed)
+            if key == "StateReport" and type(data) == "table" and isMounted then
+                -- Force normal values for anti-cheat safety
+                data.LadderId = ""
+                if data.RootVelocity and typeof(data.RootVelocity) == "Vector3" then
+                    data.RootVelocity = Vector3.new(data.RootVelocity.X, 0, data.RootVelocity.Z)
+                end
+                -- MoveVector is already ±1/0 (normal) but clamp just in case
+                if data.MoveVector and typeof(data.MoveVector) == "Vector3" then
+                    data.MoveVector = Vector3.new(
+                        math.clamp(data.MoveVector.X, -1, 1),
+                        0,
+                        math.clamp(data.MoveVector.Z, -1, 1)
+                    )
+                end
+            end
+            return originalPacketsEncode(self, key, data, cryptSeed)
+        end
+    end
+
+    local function unhookPacketsEncode()
+        if originalPacketsEncode and PacketsLib then
+            PacketsLib.Encode = originalPacketsEncode
+            originalPacketsEncode = nil
+        end
     end
 
     local function createFakeLadder()
@@ -6291,12 +6350,14 @@ return function(Ctx)
                 isMounted = false
                 mountCompleted = false
                 unhookSpring()
+                unhookPacketsEncode()
                 mountLadder(hrp)
                 return
             end
 
-            -- Ensure spring hook is active
+            -- Ensure hooks are active
             hookSpring()
+            hookPacketsEncode()
 
             -- Input
             local cam = Services.Camera
@@ -6420,6 +6481,8 @@ return function(Ctx)
         if success then
             isMounted = true
             mountCompleted = false
+            -- Hook packets AFTER successful mount so StateReport is sanitized
+            hookPacketsEncode()
             waitForMountComplete()
         else
             savedEquippedItem = nil
@@ -6432,6 +6495,7 @@ return function(Ctx)
         if not isMounted then return end
 
         unhookSpring()
+        unhookPacketsEncode()
 
         if charWrapper and charWrapper.Parent then
             pcall(function()
@@ -6456,10 +6520,12 @@ return function(Ctx)
     local function restore()
         disconnectWatchers()
         unhookSpring()
+        unhookPacketsEncode()
         dismountLadder()
         activeChar, activeHum, activeHrp = nil, nil, nil
         charWrapper = nil
         CharactersClass = nil
+        PacketsLib = nil
         savedEquippedItem = nil
     end
 
