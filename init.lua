@@ -6067,20 +6067,24 @@ end
 -- AR2 ladder fly: invisible climbable part + game's climbing system with auto-recovery.
 -- Preserves equipped weapon (prevents auto-unequip on mount).
 --
+-- Anti-cheat safety:
+--   * MoveVector.Z = ±1 (normal range, not ±2.232 which gets flagged in StateReport packets)
+--   * MoveSpeedSpring:GetPosition() hooked to ~35.714 while climbing (not sent in packets)
+--     giving exactly 25 studs/s via the game's own formula: 1 * 35.714 * 0.7 = 25
+--   * No CollectionService tag on fake part (AR2 anti-cheat scans tagged parts)
+--   * Real ClimbPart dimensions V3(3.1,22.5,0.7) (1000-stud part is an obvious flag)
+--   * Generic Id "Ladder", no MidDismountBlocked attribute (both are detection vectors)
+--
 -- Key insight from game's characterPhysicsStep (ReplicatedStorage.Client.Classes.Characters):
 --   local value = CFrame_3:toObjectSpace(rootPart.CFrame).Y + v3 * dt * position * 0.7
 --   where v3 = MoveVector.Z * -1, position = MoveSpeedSpring:GetPosition() (~16)
 --   target = CFrame_3 * CFrame.new(0, clamp(value, -v2.Y + 2, v2.Y + 1), ...)
 --
--- How vertical movement works (both mechanisms together, perfectly synced on Stepped):
---   1. MoveVector.Z = ±MOVE_Z_FOR_25 drives character up/down at 25 studs/s via game formula.
---      Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25  (v3 = +MOVE_Z_FOR_25, char moves up)
---      Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25  (v3 = -MOVE_Z_FOR_25, char moves down)
---   2. ClimbPart moves vertically with the character at the same speed, keeping relative_Y
---      constant so the bounds dismount (ladderDismountTop/ladderDismount) never triggers.
---      With both active: value stays constant (relative_Y change from ClimbPart movement
---      exactly cancels the v3*dt*pos*0.7 term), target = character + 25*dt, character follows.
---      No double movement: the two effects combine to exactly 25 studs/s, not 50.
+-- Vertical speed while climbing = |MoveVector.Z| * MoveSpeedSpring:GetPosition() * 0.7.
+-- With MoveVector.Z = ±1 (normal) and spring hooked to 35.714: speed = 1 * 35.714 * 0.7 = 25.
+--
+-- ClimbPart moves vertically with character to keep relative_Y constant -- prevents
+-- bounds dismount (ladderDismountTop/ladderDismount) from ever triggering.
 --
 -- Horizontal movement works by moving the ClimbPart -- the game's ParkourAlign target
 -- follows the ClimbPart's X/Z position.
@@ -6092,7 +6096,6 @@ return function(Ctx)
     local UserInputService = Services.UserInputService
     local globals          = Ctx.globals
     local V3               = Ctx.Math.V3
-    local CollectionService = game:GetService("CollectionService")
 
     local Fly = Ctx.Fly or {}
     Ctx.Fly = Fly
@@ -6106,6 +6109,7 @@ return function(Ctx)
     local isMounted = false
     local mountCompleted = false
     local savedEquippedItem = nil
+    local originalGetPosition = nil  -- Hooked MoveSpeedSpring:GetPosition
 
     local msqrt = math.sqrt
 
@@ -6118,9 +6122,11 @@ return function(Ctx)
     local KC_LCTRL = Enum.KeyCode.LeftControl
 
     -- Climb speed: 25 studs/s.
-    -- MoveVector.Z needed for 25 studs/s: 25 / (16 * 0.7) = 2.232...
+    -- MoveVector.Z = ±1 (normal range, safe in StateReport packets).
+    -- MoveSpeedSpring position needed: 25 / (1 * 0.7) = 35.714...
     local CLIMB_SPEED = 25
-    local MOVE_Z_FOR_25 = CLIMB_SPEED / (16 * 0.7)  -- ~2.232
+    local MOVE_Z_NORMAL = 1
+    local SPRING_POS_FOR_25 = CLIMB_SPEED / (MOVE_Z_NORMAL * 0.7)  -- ~35.714
 
     -- Get the game's character wrapper and Characters class
     local function getCharWrapper()
@@ -6156,6 +6162,34 @@ return function(Ctx)
         if not hum or not hrp or hum.Health <= 0 then return nil end
 
         return char, hum, hrp
+    end
+
+    -- Hook MoveSpeedSpring:GetPosition to return a boosted value while climbing.
+    -- This is NOT sent in any packet, so the server cannot detect it.
+    -- Only MoveVector (±1) and LadderId are sent in StateReport.
+    local function hookSpring()
+        if not charWrapper then return end
+        local spring = charWrapper.MoveSpeedSpring
+        if not spring then return end
+        if originalGetPosition then return end  -- already hooked
+
+        originalGetPosition = spring.GetPosition
+        spring.GetPosition = function(s)
+            if charWrapper and charWrapper.Climbing then
+                return SPRING_POS_FOR_25
+            end
+            return originalGetPosition(s)
+        end
+    end
+
+    local function unhookSpring()
+        if originalGetPosition and fakeClimbPart and fakeClimbPart.Parent then
+            local spring = charWrapper and charWrapper.MoveSpeedSpring
+            if spring then
+                spring.GetPosition = originalGetPosition
+            end
+        end
+        originalGetPosition = nil
     end
 
     local function createFakeLadder()
@@ -6212,11 +6246,15 @@ return function(Ctx)
     -- Moving the ClimbPart here keeps it synced with the game's parkour alignment,
     -- eliminating the one-frame desync that caused rubberbanding.
     --
-    -- Vertical: MoveVector.Z drives movement via game formula (v3 * dt * pos * 0.7).
-    --   Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25  (char moves up)
-    --   Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25  (char moves down)
-    --   ClimbPart moves vertically with character at CLIMB_SPEED (studs/s) to keep
-    --   relative_Y constant -- prevents bounds dismount. vertMove applied once * dt.
+    -- Vertical: MoveVector.Z = ±MOVE_Z_NORMAL drives movement via game formula.
+    --   Space (UP)    -> MoveVector.Z = -MOVE_Z_NORMAL  (char moves up)
+    --   Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_NORMAL  (char moves down)
+    --   Neither       -> MoveVector.Z = 0 (character holds position on ladder)
+    --   Speed = 1 * 35.714 * 0.7 = 25 studs/s (spring hooked to 35.714)
+    --
+    -- ClimbPart moves vertically with character at CLIMB_SPEED (studs/s) to keep
+    -- relative_Y constant -- prevents bounds dismount. vertMove applied once * dt.
+    --
     -- Horizontal: move fake ClimbPart, game's ParkourAlign follows.
     local function startWatchers(hrp)
         steppedConn = RunService.Stepped:Connect(function(_, dt)
@@ -6242,15 +6280,23 @@ return function(Ctx)
                     restore()
                     return
                 end
+                -- Re-hook spring with new wrapper
+                unhookSpring()
+                originalGetPosition = nil
+                hookSpring()
             end
 
             -- Auto-recover if climbing state lost (e.g. anti-cheat dismounted us)
             if not charWrapper.Climbing then
                 isMounted = false
                 mountCompleted = false
+                unhookSpring()
                 mountLadder(hrp)
                 return
             end
+
+            -- Ensure spring hook is active
+            hookSpring()
 
             -- Input
             local cam = Services.Camera
@@ -6278,12 +6324,12 @@ return function(Ctx)
             end
 
             -- Vertical: MoveVector.Z drives movement via game formula.
-            -- Space (UP)    -> MoveVector.Z = -MOVE_Z_FOR_25
-            -- Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_FOR_25
+            -- Space (UP)    -> MoveVector.Z = -MOVE_Z_NORMAL  (char moves up)
+            -- Ctrl (DOWN)   -> MoveVector.Z =  MOVE_Z_NORMAL  (char moves down)
             -- Neither pressed -> MoveVector.Z = 0 (character holds position on ladder)
             local moveZ_Ladder = 0
-            if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = -MOVE_Z_FOR_25 end
-            if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = MOVE_Z_FOR_25 end
+            if UserInputService:IsKeyDown(KC_SPACE) then moveZ_Ladder = -MOVE_Z_NORMAL end
+            if UserInputService:IsKeyDown(KC_LCTRL) then moveZ_Ladder = MOVE_Z_NORMAL end
 
             charWrapper.MoveVector = V3(0, 0, moveZ_Ladder)
 
@@ -6353,9 +6399,13 @@ return function(Ctx)
         -- Save equipped item BEFORE TryClimbing (game will auto-unequip it)
         savedEquippedItem = charWrapper.EquippedItem
 
-        -- Position for TryClimbing: reference point = climbPart.CFrame * CFrame.new(0, 0, -1)
-        -- We want reference ~2 studs in front, within 3-stud LadderMountDistance
+        -- Position for TryClimbing: reference point = climbPart.CFrame * CFrame.new(0, 0, -0.5 * Size.Z)
+        -- TryClimbing checks: magnitude from this reference point to RootPart < LadderMountDistance (3)
+        -- and Y within climbable range. We place ClimbPart 3 studs in front of character.
         fakeClimbPart.CFrame = hrp.CFrame * CFrame.new(0, 0, 3)
+
+        -- Hook spring BEFORE TryClimbing so GetPosition returns boosted value immediately
+        hookSpring()
 
         -- Call TryClimbing via Characters class (static method style)
         local success = false
@@ -6373,12 +6423,15 @@ return function(Ctx)
             waitForMountComplete()
         else
             savedEquippedItem = nil
+            unhookSpring()
             destroyFakeLadder()
         end
     end
 
     local function dismountLadder()
         if not isMounted then return end
+
+        unhookSpring()
 
         if charWrapper and charWrapper.Parent then
             pcall(function()
@@ -6402,6 +6455,7 @@ return function(Ctx)
 
     local function restore()
         disconnectWatchers()
+        unhookSpring()
         dismountLadder()
         activeChar, activeHum, activeHrp = nil, nil, nil
         charWrapper = nil
