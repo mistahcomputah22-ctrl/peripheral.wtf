@@ -8222,6 +8222,8 @@ local msqrt       = Ctx.Math.msqrt
     -- Per-character HRP cache so the heartbeat loop does not FindFirstChild
     -- into every model every frame. Weak keys let removed characters GC.
     local hrpCache = setmetatable({}, { __mode = "k" })
+    -- Per-character Humanoid cache; avoids FindFirstChildOfClass every frame.
+    local humCache = setmetatable({}, { __mode = "k" })
     local trackingConns = {}
 
     -- Cached "Characters" folder; only re-searched when the cached reference
@@ -8244,6 +8246,8 @@ local msqrt       = Ctx.Math.msqrt
         for char, owner in pairs(charToPlayer) do
             if owner == player and char ~= keepChar then
                 charToPlayer[char] = nil
+                hrpCache[char] = nil
+                humCache[char] = nil
             end
         end
     end
@@ -8273,6 +8277,7 @@ local msqrt       = Ctx.Math.msqrt
         table.clear(trackingConns)
         table.clear(charToPlayer)
         table.clear(hrpCache)
+        table.clear(humCache)
     end
 
     local function updateVelocityTracker()
@@ -8306,7 +8311,11 @@ local msqrt       = Ctx.Math.msqrt
 
             -- Read Humanoid state for jump detection (in-air targets need
             -- ballistic vertical prediction, not smoothed ground velocity).
-            local hum = model:FindFirstChildOfClass("Humanoid")
+            local hum = humCache[model]
+            if hum == nil then
+                hum = model:FindFirstChildOfClass("Humanoid")
+                humCache[model] = hum
+            end
             local humState = hum and hum:GetState()
             local isJumping = humState == Enum.HumanoidStateType.Jumping
                 or humState == Enum.HumanoidStateType.Freefall
