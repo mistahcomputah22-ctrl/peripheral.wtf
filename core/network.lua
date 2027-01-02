@@ -6,9 +6,17 @@ return function(Ctx)
     local LocalPlayer = Services.LocalPlayer
     local globals     = Ctx.globals
 
-    local network  = require(Services.ReplicatedStorage.Client.Libraries.Network)
-    local oldSend  = network.Send
-    local oldFetch = network.Fetch
+    local network, oldSend, oldFetch = {}, nil, nil
+    local okNetwork = pcall(function()
+        local mod = require(Services.ReplicatedStorage.Client.Libraries.Network)
+        network = mod
+        oldSend = mod.Send
+        oldFetch = mod.Fetch
+    end)
+    if not okNetwork or type(oldSend) ~= "function" then
+        warn("[peripheral.wtf] Network library unavailable; remote hooks disabled")
+        network, oldSend, oldFetch = {}, nil, nil
+    end
 
     -- Packet names are static; a hash lookup beats scanning two arrays on
     -- every single network send.
@@ -212,7 +220,7 @@ return function(Ctx)
         end
     end
 
-    local function wrappedSend(self, name, ...)
+    local function networkLayer(prevSend, name, ...)
         if bannedPackets[name] then return end
 
         if name == "Character State Report" then
@@ -220,27 +228,27 @@ return function(Ctx)
             -- enabled; with both off it provably no-ops, so skip the per-packet
             -- pack/unpack round-trip on the hottest packet.
             if not (globals.Fly and globals.Fly.Enabled) and not globals.NoFallDamage then
-                return oldSend(self, name, ...)
+                return oldSend(network, name, ...)
             end
             local args = table.pack(...)
             prepareStateReport(args)
-            return oldSend(self, name, table.unpack(args, 1, args.n))
+            return oldSend(network, name, table.unpack(args, 1, args.n))
         end
 
         if name == "Camera Report" or name == "Camera CFrame Report" then
             local data = { ... }
             if data[2] == "FreeCam" or data[2] == "Default" then data[2] = "Character" end
-            return oldSend(self, name, table.unpack(data))
+            return oldSend(network, name, table.unpack(data))
         end
 
-        return oldSend(self, name, ...)
+        return prevSend(name, ...)
     end
 
     local function wrappedFetch(self, name, ...)
         if bannedPackets[name] then return end
 
         if name == "Character State Report" then
-            -- See wrappedSend: the pack/unpack round-trip is only needed when
+            -- See networkLayer: the pack/unpack round-trip is only needed when
             -- Fly or NoFallDamage can mutate args.
             if not (globals.Fly and globals.Fly.Enabled) and not globals.NoFallDamage then
                 return oldFetch(self, name, ...)
@@ -253,29 +261,70 @@ return function(Ctx)
         return oldFetch(self, name, ...)
     end
 
+    -- Central Network.Send hook manager. Melee backshot, NoFallDamage and the
+    -- library itself each register a layer keyed by feature, so no feature can
+    -- overwrite another's hook and every restore tears its own layer down.
+    local sendLayers = {}
     local hookedNetwork = false
-    if type(oldSend) == "function" then
-        setReadonlySafe(network, false)
-        local okSend = pcall(function() network.Send = wrappedSend end)
-        local okFetch = true
-        if type(oldFetch) == "function" then
-            okFetch = pcall(function() network.Fetch = wrappedFetch end)
+    local realSend = function(name, ...)
+        return oldSend(network, name, ...)
+    end
+    local function rebuildSendChain()
+        local chain = realSend
+        for _, item in ipairs(sendLayers) do
+            local prev = chain
+            chain = function(name, ...)
+                return item.layer(prev, name, ...)
+            end
         end
+        setReadonlySafe(network, false)
+        local ok = pcall(function() network.Send = chain end)
         setReadonlySafe(network, true)
-        hookedNetwork = okSend and okFetch
+        hookedNetwork = ok
+    end
+    local function addSendLayer(key, layer)
+        for i, item in ipairs(sendLayers) do
+            if item.key == key then
+                item.layer = layer
+                rebuildSendChain()
+                return
+            end
+        end
+        table.insert(sendLayers, { key = key, layer = layer })
+        rebuildSendChain()
+    end
+    local function removeSendLayer(key)
+        for i = #sendLayers, 1, -1 do
+            if sendLayers[i].key == key then
+                table.remove(sendLayers, i)
+            end
+        end
+        rebuildSendChain()
+    end
+    local function restoreSendLayers()
+        sendLayers = {}
+        setReadonlySafe(network, false)
+        pcall(function() network.Send = oldSend end)
+        setReadonlySafe(network, true)
+        hookedNetwork = false
+    end
+
+    if type(oldSend) == "function" then
+        addSendLayer("network", networkLayer)
     end
 
     local function restoreNetwork()
         if not hookedNetwork and not namecallHooked then return end
 
-        setReadonlySafe(network, false)
-        if hookedNetwork then
+        restoreSendLayers()
+        if type(oldFetch) == "function" then
+            setReadonlySafe(network, false)
             pcall(function()
-                if network.Send ~= oldSend then network.Send = oldSend end
-                if type(oldFetch) == "function" and network.Fetch ~= oldFetch then
+                if network.Fetch ~= oldFetch then
                     network.Fetch = oldFetch
                 end
             end)
+            setReadonlySafe(network, true)
         end
         if namecallHooked and networkMT and oldNamecall then
             setReadonlySafe(networkMT, false)
@@ -283,10 +332,11 @@ return function(Ctx)
             setReadonlySafe(networkMT, true)
             namecallHooked = false
         end
-        setReadonlySafe(network, true)
-        hookedNetwork = false
     end
 
     Ctx.Network        = network
+    Ctx.Network.AddSendLayer   = addSendLayer
+    Ctx.Network.RemoveSendLayer = removeSendLayer
+    Ctx.Network.RestoreSendLayers = restoreSendLayers
     Ctx.NetworkRestore = restoreNetwork
 end

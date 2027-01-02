@@ -375,13 +375,11 @@ local hitSound = Instance.new("Sound")
         if type(origFire) == "function" and not rawget(State, "_hmFireHook") then
             State._hmFireHook = true
             Bullets.Fire = function(self, playerController, weaponInstance, weaponData, origin, direction, shotId)
+                -- Shots are only logged on actual hit confirmation (LocalHit /
+                -- Bullet Damage). Registering every local shot here used to flood
+                -- the shot log with speculative "shot invalidated" entries when
+                -- the server never sends Bullet Damage packets.
                 local results = table.pack(origFire(self, playerController, weaponInstance, weaponData, origin, direction, shotId))
-                if globals.Hitmarker.Enabled or globals.ShotLogEnabled then
-                    local lpChar = LocalPlayer.Character
-                    local lpHrp = lpChar and lpChar:FindFirstChild("HumanoidRootPart")
-                    local dist = lpHrp and (lpHrp.Position - origin).Magnitude or 0
-                    addShotLog("target", "?", 0, dist, false)
-                end
                 return table.unpack(results, 1, results.n)
             end
         end

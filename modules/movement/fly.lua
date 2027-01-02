@@ -215,6 +215,7 @@ return function(Ctx)
             -- old path built five Vector3s every frame (fwd, rgt, velocity,
             -- normalized velocity, assignment).
             hrp.AssemblyLinearVelocity = V3(moveX * s, moveY * s, moveZ * s)
+            Fly.realVelocity = V3(moveX * s, moveY * s, moveZ * s)
         end
     end
 

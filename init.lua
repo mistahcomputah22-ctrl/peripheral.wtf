@@ -3178,8 +3178,8 @@ return function(Ctx)
         magicRange      = 1500,
         magicScanRadius = 8,
 
-        originalUsername = LocalPlayer.Name,
-        spoofedUsername  = LocalPlayer.Name,
+        originalUsername = LocalPlayer and LocalPlayer.Name or "Player",
+        spoofedUsername  = LocalPlayer and LocalPlayer.Name or "Player",
 
         charEnabled  = false,
         charColor    = RGB(255, 0, 0),
@@ -3419,9 +3419,17 @@ return function(Ctx)
     local LocalPlayer = Services.LocalPlayer
     local globals     = Ctx.globals
 
-    local network  = require(Services.ReplicatedStorage.Client.Libraries.Network)
-    local oldSend  = network.Send
-    local oldFetch = network.Fetch
+    local network, oldSend, oldFetch = {}, nil, nil
+    local okNetwork = pcall(function()
+        local mod = require(Services.ReplicatedStorage.Client.Libraries.Network)
+        network = mod
+        oldSend = mod.Send
+        oldFetch = mod.Fetch
+    end)
+    if not okNetwork or type(oldSend) ~= "function" then
+        warn("[peripheral.wtf] Network library unavailable; remote hooks disabled")
+        network, oldSend, oldFetch = {}, nil, nil
+    end
 
     -- Packet names are static; a hash lookup beats scanning two arrays on
     -- every single network send.
@@ -3625,7 +3633,7 @@ return function(Ctx)
         end
     end
 
-    local function wrappedSend(self, name, ...)
+    local function networkLayer(prevSend, name, ...)
         if bannedPackets[name] then return end
 
         if name == "Character State Report" then
@@ -3633,27 +3641,27 @@ return function(Ctx)
             -- enabled; with both off it provably no-ops, so skip the per-packet
             -- pack/unpack round-trip on the hottest packet.
             if not (globals.Fly and globals.Fly.Enabled) and not globals.NoFallDamage then
-                return oldSend(self, name, ...)
+                return oldSend(network, name, ...)
             end
             local args = table.pack(...)
             prepareStateReport(args)
-            return oldSend(self, name, table.unpack(args, 1, args.n))
+            return oldSend(network, name, table.unpack(args, 1, args.n))
         end
 
         if name == "Camera Report" or name == "Camera CFrame Report" then
             local data = { ... }
             if data[2] == "FreeCam" or data[2] == "Default" then data[2] = "Character" end
-            return oldSend(self, name, table.unpack(data))
+            return oldSend(network, name, table.unpack(data))
         end
 
-        return oldSend(self, name, ...)
+        return prevSend(name, ...)
     end
 
     local function wrappedFetch(self, name, ...)
         if bannedPackets[name] then return end
 
         if name == "Character State Report" then
-            -- See wrappedSend: the pack/unpack round-trip is only needed when
+            -- See networkLayer: the pack/unpack round-trip is only needed when
             -- Fly or NoFallDamage can mutate args.
             if not (globals.Fly and globals.Fly.Enabled) and not globals.NoFallDamage then
                 return oldFetch(self, name, ...)
@@ -3666,29 +3674,70 @@ return function(Ctx)
         return oldFetch(self, name, ...)
     end
 
+    -- Central Network.Send hook manager. Melee backshot, NoFallDamage and the
+    -- library itself each register a layer keyed by feature, so no feature can
+    -- overwrite another's hook and every restore tears its own layer down.
+    local sendLayers = {}
     local hookedNetwork = false
-    if type(oldSend) == "function" then
-        setReadonlySafe(network, false)
-        local okSend = pcall(function() network.Send = wrappedSend end)
-        local okFetch = true
-        if type(oldFetch) == "function" then
-            okFetch = pcall(function() network.Fetch = wrappedFetch end)
+    local realSend = function(name, ...)
+        return oldSend(network, name, ...)
+    end
+    local function rebuildSendChain()
+        local chain = realSend
+        for _, item in ipairs(sendLayers) do
+            local prev = chain
+            chain = function(name, ...)
+                return item.layer(prev, name, ...)
+            end
         end
+        setReadonlySafe(network, false)
+        local ok = pcall(function() network.Send = chain end)
         setReadonlySafe(network, true)
-        hookedNetwork = okSend and okFetch
+        hookedNetwork = ok
+    end
+    local function addSendLayer(key, layer)
+        for i, item in ipairs(sendLayers) do
+            if item.key == key then
+                item.layer = layer
+                rebuildSendChain()
+                return
+            end
+        end
+        table.insert(sendLayers, { key = key, layer = layer })
+        rebuildSendChain()
+    end
+    local function removeSendLayer(key)
+        for i = #sendLayers, 1, -1 do
+            if sendLayers[i].key == key then
+                table.remove(sendLayers, i)
+            end
+        end
+        rebuildSendChain()
+    end
+    local function restoreSendLayers()
+        sendLayers = {}
+        setReadonlySafe(network, false)
+        pcall(function() network.Send = oldSend end)
+        setReadonlySafe(network, true)
+        hookedNetwork = false
+    end
+
+    if type(oldSend) == "function" then
+        addSendLayer("network", networkLayer)
     end
 
     local function restoreNetwork()
         if not hookedNetwork and not namecallHooked then return end
 
-        setReadonlySafe(network, false)
-        if hookedNetwork then
+        restoreSendLayers()
+        if type(oldFetch) == "function" then
+            setReadonlySafe(network, false)
             pcall(function()
-                if network.Send ~= oldSend then network.Send = oldSend end
-                if type(oldFetch) == "function" and network.Fetch ~= oldFetch then
+                if network.Fetch ~= oldFetch then
                     network.Fetch = oldFetch
                 end
             end)
+            setReadonlySafe(network, true)
         end
         if namecallHooked and networkMT and oldNamecall then
             setReadonlySafe(networkMT, false)
@@ -3696,11 +3745,12 @@ return function(Ctx)
             setReadonlySafe(networkMT, true)
             namecallHooked = false
         end
-        setReadonlySafe(network, true)
-        hookedNetwork = false
     end
 
     Ctx.Network        = network
+    Ctx.Network.AddSendLayer   = addSendLayer
+    Ctx.Network.RemoveSendLayer = removeSendLayer
+    Ctx.Network.RestoreSendLayers = restoreSendLayers
     Ctx.NetworkRestore = restoreNetwork
 end
 
@@ -4078,16 +4128,35 @@ return function(Ctx)
     end
 
     local savedGameSkies = {}
+    local lightingSkyDirty = true -- force one scan when skybox is first enabled
 
     -- The game's lighting controller recreates/strips Sky instances whenever
     -- it re-applies a mode, so stash map skies instead of destroying them.
+    -- Only scans Lighting when its children actually changed; otherwise the
+    -- RenderStepped lighting loop used to call Lighting:GetChildren() every
+    -- frame, allocating a fresh child array each time.
     local function hideGameSkies()
+        if not lightingSkyDirty then return end
+        lightingSkyDirty = false
         for _, child in ipairs(Lighting:GetChildren()) do
             if child:IsA("Sky") and child ~= Skybox then
                 savedGameSkies[child] = true
                 child.Parent = nil
             end
         end
+    end
+
+    local function markLightingDirty()
+        lightingSkyDirty = true
+    end
+
+    -- Re-hides skies the game adds after a mode change without scanning
+    -- Lighting every frame.
+    local function watchLighting()
+        pcall(function()
+            Lighting.ChildAdded:Connect(markLightingDirty)
+            Lighting.ChildRemoved:Connect(markLightingDirty)
+        end)
     end
 
     local function restoreGameSkies()
@@ -4107,6 +4176,8 @@ return function(Ctx)
         end
         applySkybox(globals.CurrentSkybox)
     end
+
+    watchLighting()
 
     local function setSkyboxEnabled(enabled, name)
         if enabled then
@@ -4755,9 +4826,11 @@ return function(Ctx)
                 if beam.Parent then beam.Transparency = NumberSequence.new(t) end
             end)
             task.delay(half, function()
-                beam:Destroy()
-                a0:Destroy()
-                a1:Destroy()
+                pcall(function()
+                    beam:Destroy()
+                    a0:Destroy()
+                    a1:Destroy()
+                end)
             end)
         end)
     end
@@ -5441,13 +5514,11 @@ local hitSound = Instance.new("Sound")
         if type(origFire) == "function" and not rawget(State, "_hmFireHook") then
             State._hmFireHook = true
             Bullets.Fire = function(self, playerController, weaponInstance, weaponData, origin, direction, shotId)
+                -- Shots are only logged on actual hit confirmation (LocalHit /
+                -- Bullet Damage). Registering every local shot here used to flood
+                -- the shot log with speculative "shot invalidated" entries when
+                -- the server never sends Bullet Damage packets.
                 local results = table.pack(origFire(self, playerController, weaponInstance, weaponData, origin, direction, shotId))
-                if globals.Hitmarker.Enabled or globals.ShotLogEnabled then
-                    local lpChar = LocalPlayer.Character
-                    local lpHrp = lpChar and lpChar:FindFirstChild("HumanoidRootPart")
-                    local dist = lpHrp and (lpHrp.Position - origin).Magnitude or 0
-                    addShotLog("target", "?", 0, dist, false)
-                end
                 return table.unpack(results, 1, results.n)
             end
         end
@@ -5949,11 +6020,14 @@ return function(Ctx)
         end
         if char.JumpDebounce ~= nil then char.JumpDebounce = rateLimit end
 
-        pcall(function()
+        local okJump, errJump = pcall(function()
             hum.JumpPower = jumpPower
             hum.UseJumpPower = true
             hum:ChangeState(Enum.HumanoidStateType.Jumping)
         end)
+        if not okJump then
+            warn("[peripheral.wtf] InfiniteJump: " .. tostring(errJump))
+        end
         pcall(function() char.Animator:RunAction("Jump", "Running") end)
         local network = Ctx.Network
         if network then
@@ -5985,8 +6059,8 @@ return function(Ctx)
         -- network.Send stops filtering fall/damage packets after toggle-off.
         if noFallSendHooked then
             local network = Ctx.Network
-            if network and type(network.Send) == "function" then
-                network.Send = noFallOrigSend
+            if network and type(network.RemoveSendLayer) == "function" then
+                network.RemoveSendLayer("nofall")
             end
             noFallSendHooked = false
             noFallOrigSend = nil
@@ -6027,20 +6101,19 @@ return function(Ctx)
             end)
         end)
 
-        -- Also drop fall-damage network packets.
+        -- Also drop fall-damage network packets via the central Send hook
+        -- manager so the layer stacks with Melee backshot and the library
+        -- layer instead of overwriting them.
         local network = Ctx.Network
-        if network and type(network.Send) == "function" then
+        if network and type(network.AddSendLayer) == "function" then
             if noFallSendHooked then return end
-            noFallOrigSend = network.Send
-            network.Send = function(self, name, ...)
-                local lname = type(name) == "string" and name:lower() or ""
-                if lname:find("fall", 1, true) or lname:find("damage", 1, true) then
-                    if lname:find("fall", 1, true) then
-                        return -- drop fall damage packets entirely
-                    end
+            network.AddSendLayer("nofall", function(prevSend, packetName, ...)
+                local lname = type(packetName) == "string" and packetName:lower() or ""
+                if lname:find("fall", 1, true) then
+                    return -- drop fall-damage packets entirely
                 end
-                return noFallOrigSend(self, name, ...)
-            end
+                return prevSend(packetName, ...)
+            end)
             noFallSendHooked = true
         end
     end
@@ -6199,16 +6272,14 @@ return function(Ctx)
         end
 
         local list = obj.ActivePerks
+        local seen = {}
+        for _, existing in ipairs(list) do
+            seen[existing] = true
+        end
         for _, name in ipairs(PERK_LIST) do
-            local found = false
-            for _, existing in ipairs(list) do
-                if existing == name then
-                    found = true
-                    break
-                end
-            end
-            if not found then
+            if not seen[name] then
                 list[#list + 1] = name
+                seen[name] = true
                 state.injected[#state.injected + 1] = name
             end
         end
@@ -6438,36 +6509,44 @@ return function(Ctx)
         local cam = Services.Camera
         local noTextBox = not UserInputService:GetFocusedTextBox()
 
+        local fwdX, fwdZ, rgtX, rgtZ = 0, 0, 0, 0
         if cam and noTextBox then
             local camCF = cam.CFrame
             local look = camCF.LookVector
             local right = camCF.RightVector
 
-            local fwd = V3(look.X, 0, look.Z)
-            local rgt = V3(right.X, 0, right.Z)
-            if fwd.Magnitude > 0 then fwd = fwd.Unit end
-            if rgt.Magnitude > 0 then rgt = rgt.Unit end
+            local fl = msqrt(look.X * look.X + look.Z * look.Z)
+            if fl > 0 then
+                fwdX = look.X / fl
+                fwdZ = look.Z / fl
+            end
+            local rl = msqrt(right.X * right.X + right.Z * right.Z)
+            if rl > 0 then
+                rgtX = right.X / rl
+                rgtZ = right.Z / rl
+            end
 
-            if UserInputService:IsKeyDown(KC_W) then moveX += fwd.X; moveZ += fwd.Z end
-            if UserInputService:IsKeyDown(KC_S) then moveX -= fwd.X; moveZ -= fwd.Z end
-            if UserInputService:IsKeyDown(KC_D) then moveX += rgt.X; moveZ += rgt.Z end
-            if UserInputService:IsKeyDown(KC_A) then moveX -= rgt.X; moveZ -= rgt.Z end
+            if UserInputService:IsKeyDown(KC_W) then moveX += fwdX; moveZ += fwd.Z end
+            if UserInputService:IsKeyDown(KC_S) then moveX -= fwdX; moveZ -= fwd.Z end
+            if UserInputService:IsKeyDown(KC_D) then moveX += rgtX; moveZ += rgt.Z end
+            if UserInputService:IsKeyDown(KC_A) then moveX -= rgtX; moveZ -= rgt.Z end
         end
 
         if UserInputService:IsKeyDown(KC_SPACE) then moveY = 1 end
         if UserInputService:IsKeyDown(KC_LCTRL) then moveY = -1 end
 
         -- Normalize and scale to fly speed (read live so the slider works)
-        local velocity = V3(moveX, moveY, moveZ)
-        local mag = msqrt(velocity.X * velocity.X + velocity.Y * velocity.Y + velocity.Z * velocity.Z)
+        local mag = msqrt(moveX * moveX + moveY * moveY + moveZ * moveZ)
         if mag > 0 then
             local speed = globals and type(globals.Fly) == "table" and globals.Fly.Speed or 25
             if type(speed) ~= "number" or speed <= 0 then speed = 25 end
-            velocity = V3(velocity.X / mag, velocity.Y / mag, velocity.Z / mag) * speed
+            local s = speed / mag
+            -- One Vector3 per Stepped frame while moving, zero when idle. The
+            -- old path built five Vector3s every frame (fwd, rgt, velocity,
+            -- normalized velocity, assignment).
+            hrp.AssemblyLinearVelocity = V3(moveX * s, moveY * s, moveZ * s)
+            Fly.realVelocity = V3(moveX * s, moveY * s, moveZ * s)
         end
-
-        -- Drive HRP via AssemblyLinearVelocity -- physics interpolates, no teleport
-        hrp.AssemblyLinearVelocity = V3(velocity.X, velocity.Y, velocity.Z)
     end
 
     local function connectWatchers()
@@ -7153,7 +7232,6 @@ return function(Ctx)
         end
     end
 
-    ESP.CorpseContainer       = nil
     ESP.RemoveCorpseESP       = RemoveCorpseESP
     ESP.initVehicleESP        = initVehicleESP
     ESP.destroyAllVehicleESPs = destroyAllVehicleESPs
@@ -8834,10 +8912,10 @@ return function(Ctx)
                 local mousePos = UserInputService:GetMouseLocation()
                 local sa = globals.SilentAim
 
-                -- Always bypass spread when SilentAim is on: 100% accuracy
-                -- even when no target is in FOV. The spread upvalue is swapped
-                -- to noSpread (returns direction.Unit) before the fire call and
-                -- restored immediately after, so every shot fires dead-center.
+                -- Bypass spread only when a silent target was resolved: the
+                -- spread upvalue is swapped to noSpread (returns direction.Unit)
+                -- before the fire call and restored immediately after, so aimed
+                -- shots fire dead-center. Shots with no target fire normally.
                 local part, model, player = findSilentTarget(
                     camPos, mousePos, sa.FOV * sa.FOV, sa.TargetMaxDist * sa.TargetMaxDist
                 )
@@ -8883,7 +8961,6 @@ return function(Ctx)
                     end
                 end
 
-                aimed = true
             end
 
             if globals.Tracer.Enabled then
@@ -9691,67 +9768,60 @@ return function(Ctx)
     -- ------------------------------------------------------------------
     -- Melee backshot: hook Network.Send to rewrite "Melee Hit Register"
     -- ------------------------------------------------------------------
+    -- Melee backshot layer: rewrites RayOrigin on "Melee Hit Register" packets
+    -- so the hit registers from behind the target. Registered with the central
+    -- Network.Send hook manager in core/network.lua so it stacks with the
+    -- NoFallDamage and library layers instead of overwriting them.
+    local function meleeSendLayer(prevSend, name, ...)
+        local lname = type(name) == "string" and name:lower() or ""
+        if lname:find("melee", 1, true) and lname:find("hit", 1, true) then
+            -- Packet shape: WeaponId, AttackId, RayOrigin, RayDirection, Position
+            local sendArgs = { ... }
+            if #sendArgs >= 5 then
+                local position = sendArgs[5]
+                local rayDirection = sendArgs[4]
+                if typeof(position) == "Vector3" then
+                    -- Rework: rewrite RayOrigin behind the hit position so
+                    -- the server registers the hit as coming from the
+                    -- target's back. Distance is configurable via
+                    -- globals.MeleeBackshotDist (default 8 studs).
+                    local dist = type(globals.MeleeBackshotDist) == "number"
+                        and globals.MeleeBackshotDist or 8
+                    if typeof(rayDirection) == "Vector3" and rayDirection.Magnitude > 0 then
+                        sendArgs[3] = position - rayDirection.Unit * dist
+                    end
+                end
+            end
+            -- NOTE: sendArgs (not the raw varargs) is forwarded so the
+            -- RayOrigin rewrite above actually reaches the server.
+            return prevSend(name, table.unpack(sendArgs))
+        end
+        return prevSend(name, ...)
+    end
+
     local function hookMeleeSend(enabled)
         if not enabled then
-            if meleeState.sendHooked and meleeState.sendOriginal then
-                pcall(function()
-                    if type(Network.Send) == "function" then
-                        Network.Send = meleeState.sendOriginal
-                    end
-                end)
+            if meleeState.sendHooked then
+                local network = Ctx.Network
+                if network and type(network.RemoveSendLayer) == "function" then
+                    network.RemoveSendLayer("melee")
+                end
                 meleeState.sendHooked = false
-                meleeState.sendOriginal = nil
             end
             return
         end
 
         if meleeState.sendHooked then return end
 
-        local ok, origSend = pcall(function() return Network.Send end)
-        if not ok or type(origSend) ~= "function" then
-            warn("[peripheral.wtf] Melee backshot: Network.Send is not a function")
+        local network = Ctx.Network
+        if not network or type(network.AddSendLayer) ~= "function" then
+            warn("[peripheral.wtf] Melee backshot: Network hook manager unavailable")
             return
         end
 
-        meleeState.sendOriginal = origSend
-
-        local function wrappedSend(self, name, ...)
-            local lname = type(name) == "string" and name:lower() or ""
-            -- Plain finds: "melee"/"hit" contain no pattern magic, so the
-            -- result is identical to the pattern form but skips the matcher.
-            local sendArgs = { ... }
-            if lname:find("melee", 1, true) and lname:find("hit", 1, true) then
-                -- Packet shape: WeaponId, AttackId, RayOrigin, RayDirection, Position
-                if #sendArgs >= 5 then
-                    local position = sendArgs[5]
-                    local rayDirection = sendArgs[4]
-                    if typeof(position) == "Vector3" then
-                        -- Rework: rewrite RayOrigin behind the hit position so
-                        -- the server registers the hit as coming from the
-                        -- target's back. Distance is configurable via
-                        -- globals.MeleeBackshotDist (default 8 studs).
-                        local dist = type(globals.MeleeBackshotDist) == "number"
-                            and globals.MeleeBackshotDist or 8
-                        if typeof(rayDirection) == "Vector3" and rayDirection.Magnitude > 0 then
-                            sendArgs[3] = position - rayDirection.Unit * dist
-                        end
-                    end
-                end
-            end
-            -- NOTE: sendArgs (not the raw varargs) is forwarded so the
-            -- RayOrigin rewrite above actually reaches the server.
-            return origSend(self, name, table.unpack(sendArgs))
-        end
-
-        local okSet = pcall(function()
-            Network.Send = wrappedSend
-        end)
-        if okSet then
-            meleeState.sendHooked = true
-            print("[peripheral.wtf] Melee backshot: hooked Network.Send")
-        else
-            warn("[peripheral.wtf] Melee backshot: failed to hook Network.Send")
-        end
+        network.AddSendLayer("melee", meleeSendLayer)
+        meleeState.sendHooked = true
+        print("[peripheral.wtf] Melee backshot: registered Network.Send layer")
     end
 
     -- ------------------------------------------------------------------
@@ -9797,10 +9867,11 @@ return function(Ctx)
             farmConn:Disconnect()
             farmConn = nil
         end
-        if meleeState.farmSwinging then
-            meleeState.farmSwinging = false
-            useItemAction("End")
-        end
+        -- Do NOT clear meleeState.farmSwinging or fire End here. The current
+        -- swing's 0.08s-delayed closure owns the Begin/End pairing: it checks
+        -- farmSwinging at run time and fires End exactly once. Clearing it first
+        -- (or firing End synchronously) would either make the delayed closure
+        -- skip End and leave the melee action stuck in Begin state, or double-End.
     end
 
     local function startFarm()
@@ -9834,13 +9905,6 @@ return function(Ctx)
                 end
             end
             if not best then return end
-
-            -- Yaw-face the target so the melee raycast connects.
-            local target = best.Position
-            local flat = V3(target.X, pos.Y, target.Z)
-            if (flat - pos).Magnitude > 0.1 then
-                hrp.CFrame = CFrame.new(pos, flat)
-            end
 
             -- Begin/End pulse, same cadence pattern as the semi-auto
             -- triggerbot.
@@ -11142,6 +11206,22 @@ return function(Ctx)
 
         for player, data in pairs(State.ESPObjects) do
             if not IsValidESPTarget(player, data) then continue end
+
+            -- Distance-mode pre-cull on the character root (cheap and cached):
+            -- an aim part is never more than a few studs from its root, so a
+            -- root already past max distance cannot yield an in-range part.
+            -- Skips ResolveTargetPart (up to 18 FindFirstChild + raycasts per
+            -- player on a cold part cache) before any screen/visibility work.
+            -- FOV mode deliberately skips this: it applies no max distance.
+            if not modeFOV then
+                local root = data.Root
+                if not root or not root.Parent then continue end
+                local rdx = root.Position.X - camPos.X
+                local rdy = root.Position.Y - camPos.Y
+                local rdz = root.Position.Z - camPos.Z
+                if rdx * rdx + rdy * rdy + rdz * rdz > maxDistSq then continue end
+            end
+
             local part = ResolveTargetPart(data, camPos)
             if not part then continue end
 

@@ -153,67 +153,60 @@ return function(Ctx)
     -- ------------------------------------------------------------------
     -- Melee backshot: hook Network.Send to rewrite "Melee Hit Register"
     -- ------------------------------------------------------------------
+    -- Melee backshot layer: rewrites RayOrigin on "Melee Hit Register" packets
+    -- so the hit registers from behind the target. Registered with the central
+    -- Network.Send hook manager in core/network.lua so it stacks with the
+    -- NoFallDamage and library layers instead of overwriting them.
+    local function meleeSendLayer(prevSend, name, ...)
+        local lname = type(name) == "string" and name:lower() or ""
+        if lname:find("melee", 1, true) and lname:find("hit", 1, true) then
+            -- Packet shape: WeaponId, AttackId, RayOrigin, RayDirection, Position
+            local sendArgs = { ... }
+            if #sendArgs >= 5 then
+                local position = sendArgs[5]
+                local rayDirection = sendArgs[4]
+                if typeof(position) == "Vector3" then
+                    -- Rework: rewrite RayOrigin behind the hit position so
+                    -- the server registers the hit as coming from the
+                    -- target's back. Distance is configurable via
+                    -- globals.MeleeBackshotDist (default 8 studs).
+                    local dist = type(globals.MeleeBackshotDist) == "number"
+                        and globals.MeleeBackshotDist or 8
+                    if typeof(rayDirection) == "Vector3" and rayDirection.Magnitude > 0 then
+                        sendArgs[3] = position - rayDirection.Unit * dist
+                    end
+                end
+            end
+            -- NOTE: sendArgs (not the raw varargs) is forwarded so the
+            -- RayOrigin rewrite above actually reaches the server.
+            return prevSend(name, table.unpack(sendArgs))
+        end
+        return prevSend(name, ...)
+    end
+
     local function hookMeleeSend(enabled)
         if not enabled then
-            if meleeState.sendHooked and meleeState.sendOriginal then
-                pcall(function()
-                    if type(Network.Send) == "function" then
-                        Network.Send = meleeState.sendOriginal
-                    end
-                end)
+            if meleeState.sendHooked then
+                local network = Ctx.Network
+                if network and type(network.RemoveSendLayer) == "function" then
+                    network.RemoveSendLayer("melee")
+                end
                 meleeState.sendHooked = false
-                meleeState.sendOriginal = nil
             end
             return
         end
 
         if meleeState.sendHooked then return end
 
-        local ok, origSend = pcall(function() return Network.Send end)
-        if not ok or type(origSend) ~= "function" then
-            warn("[peripheral.wtf] Melee backshot: Network.Send is not a function")
+        local network = Ctx.Network
+        if not network or type(network.AddSendLayer) ~= "function" then
+            warn("[peripheral.wtf] Melee backshot: Network hook manager unavailable")
             return
         end
 
-        meleeState.sendOriginal = origSend
-
-        local function wrappedSend(self, name, ...)
-            local lname = type(name) == "string" and name:lower() or ""
-            -- Plain finds: "melee"/"hit" contain no pattern magic, so the
-            -- result is identical to the pattern form but skips the matcher.
-            local sendArgs = { ... }
-            if lname:find("melee", 1, true) and lname:find("hit", 1, true) then
-                -- Packet shape: WeaponId, AttackId, RayOrigin, RayDirection, Position
-                if #sendArgs >= 5 then
-                    local position = sendArgs[5]
-                    local rayDirection = sendArgs[4]
-                    if typeof(position) == "Vector3" then
-                        -- Rework: rewrite RayOrigin behind the hit position so
-                        -- the server registers the hit as coming from the
-                        -- target's back. Distance is configurable via
-                        -- globals.MeleeBackshotDist (default 8 studs).
-                        local dist = type(globals.MeleeBackshotDist) == "number"
-                            and globals.MeleeBackshotDist or 8
-                        if typeof(rayDirection) == "Vector3" and rayDirection.Magnitude > 0 then
-                            sendArgs[3] = position - rayDirection.Unit * dist
-                        end
-                    end
-                end
-            end
-            -- NOTE: sendArgs (not the raw varargs) is forwarded so the
-            -- RayOrigin rewrite above actually reaches the server.
-            return origSend(self, name, table.unpack(sendArgs))
-        end
-
-        local okSet = pcall(function()
-            Network.Send = wrappedSend
-        end)
-        if okSet then
-            meleeState.sendHooked = true
-            print("[peripheral.wtf] Melee backshot: hooked Network.Send")
-        else
-            warn("[peripheral.wtf] Melee backshot: failed to hook Network.Send")
-        end
+        network.AddSendLayer("melee", meleeSendLayer)
+        meleeState.sendHooked = true
+        print("[peripheral.wtf] Melee backshot: registered Network.Send layer")
     end
 
     -- ------------------------------------------------------------------
@@ -259,10 +252,11 @@ return function(Ctx)
             farmConn:Disconnect()
             farmConn = nil
         end
-        if meleeState.farmSwinging then
-            meleeState.farmSwinging = false
-            useItemAction("End")
-        end
+        -- Do NOT clear meleeState.farmSwinging or fire End here. The current
+        -- swing's 0.08s-delayed closure owns the Begin/End pairing: it checks
+        -- farmSwinging at run time and fires End exactly once. Clearing it first
+        -- (or firing End synchronously) would either make the delayed closure
+        -- skip End and leave the melee action stuck in Begin state, or double-End.
     end
 
     local function startFarm()
@@ -296,13 +290,6 @@ return function(Ctx)
                 end
             end
             if not best then return end
-
-            -- Yaw-face the target so the melee raycast connects.
-            local target = best.Position
-            local flat = V3(target.X, pos.Y, target.Z)
-            if (flat - pos).Magnitude > 0.1 then
-                hrp.CFrame = CFrame.new(pos, flat)
-            end
 
             -- Begin/End pulse, same cadence pattern as the semi-auto
             -- triggerbot.

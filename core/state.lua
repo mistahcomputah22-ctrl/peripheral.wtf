@@ -131,8 +131,8 @@ return function(Ctx)
         magicRange      = 1500,
         magicScanRadius = 8,
 
-        originalUsername = LocalPlayer.Name,
-        spoofedUsername  = LocalPlayer.Name,
+        originalUsername = LocalPlayer and LocalPlayer.Name or "Player",
+        spoofedUsername  = LocalPlayer and LocalPlayer.Name or "Player",
 
         charEnabled  = false,
         charColor    = RGB(255, 0, 0),

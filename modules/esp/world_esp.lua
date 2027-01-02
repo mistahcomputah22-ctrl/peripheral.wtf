@@ -419,7 +419,6 @@ return function(Ctx)
         end
     end
 
-    ESP.CorpseContainer       = nil
     ESP.RemoveCorpseESP       = RemoveCorpseESP
     ESP.initVehicleESP        = initVehicleESP
     ESP.destroyAllVehicleESPs = destroyAllVehicleESPs

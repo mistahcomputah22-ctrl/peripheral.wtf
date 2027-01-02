@@ -393,11 +393,14 @@ return function(Ctx)
         end
         if char.JumpDebounce ~= nil then char.JumpDebounce = rateLimit end
 
-        pcall(function()
+        local okJump, errJump = pcall(function()
             hum.JumpPower = jumpPower
             hum.UseJumpPower = true
             hum:ChangeState(Enum.HumanoidStateType.Jumping)
         end)
+        if not okJump then
+            warn("[peripheral.wtf] InfiniteJump: " .. tostring(errJump))
+        end
         pcall(function() char.Animator:RunAction("Jump", "Running") end)
         local network = Ctx.Network
         if network then
@@ -429,8 +432,8 @@ return function(Ctx)
         -- network.Send stops filtering fall/damage packets after toggle-off.
         if noFallSendHooked then
             local network = Ctx.Network
-            if network and type(network.Send) == "function" then
-                network.Send = noFallOrigSend
+            if network and type(network.RemoveSendLayer) == "function" then
+                network.RemoveSendLayer("nofall")
             end
             noFallSendHooked = false
             noFallOrigSend = nil
@@ -471,20 +474,19 @@ return function(Ctx)
             end)
         end)
 
-        -- Also drop fall-damage network packets.
+        -- Also drop fall-damage network packets via the central Send hook
+        -- manager so the layer stacks with Melee backshot and the library
+        -- layer instead of overwriting them.
         local network = Ctx.Network
-        if network and type(network.Send) == "function" then
+        if network and type(network.AddSendLayer) == "function" then
             if noFallSendHooked then return end
-            noFallOrigSend = network.Send
-            network.Send = function(self, name, ...)
-                local lname = type(name) == "string" and name:lower() or ""
-                if lname:find("fall", 1, true) or lname:find("damage", 1, true) then
-                    if lname:find("fall", 1, true) then
-                        return -- drop fall damage packets entirely
-                    end
+            network.AddSendLayer("nofall", function(prevSend, packetName, ...)
+                local lname = type(packetName) == "string" and packetName:lower() or ""
+                if lname:find("fall", 1, true) then
+                    return -- drop fall-damage packets entirely
                 end
-                return noFallOrigSend(self, name, ...)
-            end
+                return prevSend(packetName, ...)
+            end)
             noFallSendHooked = true
         end
     end
