@@ -334,9 +334,14 @@ return function(Ctx)
         end
     end
 
-    Ctx.Network        = network
-    Ctx.Network.AddSendLayer   = addSendLayer
-    Ctx.Network.RemoveSendLayer = removeSendLayer
-    Ctx.Network.RestoreSendLayers = restoreSendLayers
+    -- Ctx.Network is a proxy over the real module table: it exposes every
+    -- field of `network` (Send, Fetch, etc.) via __index, while letting us
+    -- attach AddSendLayer/RemoveSendLayer without touching the readonly
+    -- module table itself.
+    local networkApi = setmetatable({}, { __index = network })
+    networkApi.AddSendLayer   = addSendLayer
+    networkApi.RemoveSendLayer = removeSendLayer
+    networkApi.RestoreSendLayers = restoreSendLayers
+    Ctx.Network = networkApi
     Ctx.NetworkRestore = restoreNetwork
 end
