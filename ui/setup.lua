@@ -365,20 +365,16 @@ return function(Ctx)
         addSlider(Chams, "ChamsFillTrans", "Fill Transparency", 0, 100, globals.Chams.FillTransparency * 100, function(v)
             local val = v / 100
             globals.Chams.FillTransparency = val
-            for _, d in next, State.ESPObjects do if d.Highlight then d.Highlight.FillTransparency = val end end
         end)
         addSlider(Chams, "ChamsOutlineTrans", "Outline Transparency", 0, 100, globals.Chams.OutlineTransparency * 100, function(v)
             local val = v / 100
             globals.Chams.OutlineTransparency = val
-            for _, d in next, State.ESPObjects do if d.Highlight then d.Highlight.OutlineTransparency = val end end
         end)
         addColor(Chams, "ChamsColor", "Fill Color", globals.Chams.Color, function(v)
             globals.Chams.Color = v
-            for _, d in next, State.ESPObjects do if d.Highlight then d.Highlight.FillColor = v end end
         end)
         addColor(Chams, "ChamsOutlineColor", "Outline Color", globals.Chams.OutlineColor, function(v)
             globals.Chams.OutlineColor = v
-            for _, d in next, State.ESPObjects do if d.Highlight then d.Highlight.OutlineColor = v end end
         end)
 
         local ESPC = col2:AddSection("ESP Colors")
@@ -398,7 +394,6 @@ return function(Ctx)
             function(v) globals.Corpse.MaxDistance = v end)
         addColor(Corpse, "CorpseColor", "Color", globals.Corpse.Color, function(v)
             globals.Corpse.Color = v
-            for _, d in pairs(State.CorpseESP) do if d.Draw then pcall(function() setrenderproperty(d.Draw, "Color", v) end) end end
         end)
 
         local VehESP = col2:AddSection("Vehicle ESP")

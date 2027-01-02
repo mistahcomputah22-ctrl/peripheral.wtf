@@ -630,11 +630,12 @@ return function(Ctx)
         -- tan/aspect/division are computed once per frame instead of per player.
         local vpXHalf = vpX * 0.5
         local vpYHalf = vpY * 0.5
-        local fovRad  = math.rad(Camera.FieldOfView)
-        local tanHf   = mmax(math.tan(fovRad * 0.5), 0.0001)
+        -- vTan (= tan(rad(FOV*0.5))) and aspect were computed above; reuse
+        -- them here instead of re-running math.rad + math.tan for the same FOV.
+        local tanHf   = mmax(vTan, 0.0001)
         -- FieldOfView of 0 makes tanHf == 0, which divides by zero below.
         local invTan  = 1 / tanHf
-        local scaleX  = vpXHalf / (tanHf * (vpX / mmax(vpY, 1)))
+        local scaleX  = vpXHalf / (tanHf * aspect)
         local scaleY  = vpYHalf * invTan
 
         -- Tracer origin depends only on frame-invariant values (origin mode,
