@@ -2929,19 +2929,6 @@ return function(Ctx)
     Ctx.ESP     = Ctx.ESP     or {}
     Ctx.Combat  = Ctx.Combat  or {}
     Ctx.UI      = Ctx.UI      or {}
-
-    -- Shared require cache: modules are resolved once per path and cached, so
-    -- the same client library / class isn't re-required (and re-loaded) every
-    -- time a feature module asks for it. Players class, Framework, Bullets and
-    -- Network are each asked for by several modules.
-    local requireCache = {}
-    local function cachedRequire(path)
-        if requireCache[path] ~= nil then return requireCache[path] end
-        local ok, result = pcall(require, path)
-        requireCache[path] = ok and result or false
-        return requireCache[path]
-    end
-    Ctx.Require = cachedRequire
 end
 
 ]=],
@@ -5596,35 +5583,35 @@ local hitSound = Instance.new("Sound")
         end)
         if not ok or type(network) ~= "table" then return end
 
-        local function tryBind(methodName, ...)
-            local fn = network[methodName]
-            if type(fn) ~= "function" then return nil end
-            local ok, result = pcall(fn, network, ...)
-            if ok then return result end
-            return nil
-        end
-
-        -- Try multiple network API patterns for subscribing to hit confirmation.
-        local conn = tryBind("Add", "Bullet Damage", function(a1, a2, a3, a4)
-            if not hitmarkerActive then return end
-            confirmNewestShot(type(a3) == "number" and a3 or nil)
-        end)
-        if not conn then
-            conn = tryBind("Connect", "Bullet Damage", function(a1, a2, a3, a4)
+        -- Try each network API pattern in order, stopping at the first success
+        -- so we don't keep overwriting the handler (and spamming
+        -- "Network overwrite: Bullet Damage" in the console).
+        local bound = false
+        if type(network.Add) == "function" then
+            local ok = pcall(network.Add, network, "Bullet Damage", function(a1, a2, a3, a4)
                 if not hitmarkerActive then return end
                 confirmNewestShot(type(a3) == "number" and a3 or nil)
             end)
+            bound = ok
         end
-        if not conn then
-            conn = tryBind("on", "Bullet Damage", function(a1, a2, a3, a4)
+        if not bound and type(network.Connect) == "function" then
+            local ok = pcall(network.Connect, network, "Bullet Damage", function(a1, a2, a3, a4)
                 if not hitmarkerActive then return end
                 confirmNewestShot(type(a3) == "number" and a3 or nil)
             end)
+            bound = ok
+        end
+        if not bound and type(network.on) == "function" then
+            local ok = pcall(network.on, network, "Bullet Damage", function(a1, a2, a3, a4)
+                if not hitmarkerActive then return end
+                confirmNewestShot(type(a3) == "number" and a3 or nil)
+            end)
+            bound = ok
         end
 
-        if conn then
+        if bound then
             bulletDamageHooked = true
-            bulletDamageConn = conn
+            bulletDamageConn = true
         end
     end
     connectBulletDamage()
@@ -5663,7 +5650,7 @@ return function(Ctx)
 
     local function resolvePlayerClass()
         local ok, pc = pcall(function()
-            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc then
             State.PlayerClass = pc
@@ -5671,18 +5658,14 @@ return function(Ctx)
         end
     end
 
-    -- Resolve the player class during module load so features that depend on
-    -- State.playerClass work immediately; re-resolves on CharacterAdded.
     resolvePlayerClass()
     if State.Connections.charClassConn then State.Connections.charClassConn:Disconnect() end
-    State.Connections.charClassConn = LocalPlayer.CharacterAdded:Connect(function()
-        task.defer(resolvePlayerClass)
-    end)
+    State.Connections.charClassConn = LocalPlayer.CharacterAdded:Connect(resolvePlayerClass)
 
     local function FetchPlayerClass()
         if not State.PlayerClass then
             local ok, pc = pcall(function()
-                return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
+                return require(ReplicatedStorage.Client.Classes.Players).get()
             end)
             if ok and pc then State.PlayerClass = pc end
         end
@@ -5691,7 +5674,7 @@ return function(Ctx)
 
     local function getPlayerChar()
         local ok, pc = pcall(function()
-            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc and pc.Character then return pc.Character end
 
@@ -5826,7 +5809,7 @@ return function(Ctx)
 
     local function getStatsClass()
         local okF, Framework = pcall(function()
-            return Ctx.Require(Services.ReplicatedFirst.Framework)
+            return require(Services.ReplicatedFirst.Framework)
         end)
         if not okF or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
             return nil
@@ -6007,8 +5990,8 @@ return function(Ctx)
     local function getJumpConfig()
         if jumpConfig ~= nil then return jumpConfig end
         local ok, cfg = pcall(function()
-            local Framework = Ctx.Require(Services.ReplicatedFirst.Framework)
-            return Framework and Framework.require("Configs", "Character").Jump or nil
+            return require(Services.ReplicatedFirst.Framework)
+                :require("Configs", "Character").Jump
         end)
         jumpConfig = (ok and type(cfg) == "table" and cfg) or false
         return jumpConfig
@@ -9325,7 +9308,7 @@ return function(Ctx)
         end
 
         local ok, pc = pcall(function()
-            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if not ok or not pc or not pc.Character then
             if not enabled then
@@ -9361,7 +9344,7 @@ return function(Ctx)
                     task.wait(0.05)
                     if not State.allFireModes then return end
                     local ok2, pc2 = pcall(function()
-                        return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
+                        return require(ReplicatedStorage.Client.Classes.Players).get()
                     end)
                     if not ok2 or not pc2 or not pc2.Character then return end
                     local inner2 = unwrapItem(pc2.Character.EquippedItem)
@@ -9401,7 +9384,7 @@ return function(Ctx)
             State.fireModeEquipConn = nil
         end
         local ok, pc = pcall(function()
-            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if not ok or not pc or not pc.Character then return end
 
@@ -9992,7 +9975,7 @@ return function(Ctx)
 
     local function getPlayerClass()
         local ok, pc = pcall(function()
-            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc then return pc end
         return nil
@@ -11541,7 +11524,7 @@ return function(Ctx)
         if cls and cls.Character and cls.Character.Actions then return cls end
 
         local ok, pc = pcall(function()
-            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc and pc.Character and pc.Character.Actions then
             State.PlayerClass = pc

@@ -439,35 +439,35 @@ local hitSound = Instance.new("Sound")
         end)
         if not ok or type(network) ~= "table" then return end
 
-        local function tryBind(methodName, ...)
-            local fn = network[methodName]
-            if type(fn) ~= "function" then return nil end
-            local ok, result = pcall(fn, network, ...)
-            if ok then return result end
-            return nil
-        end
-
-        -- Try multiple network API patterns for subscribing to hit confirmation.
-        local conn = tryBind("Add", "Bullet Damage", function(a1, a2, a3, a4)
-            if not hitmarkerActive then return end
-            confirmNewestShot(type(a3) == "number" and a3 or nil)
-        end)
-        if not conn then
-            conn = tryBind("Connect", "Bullet Damage", function(a1, a2, a3, a4)
+        -- Try each network API pattern in order, stopping at the first success
+        -- so we don't keep overwriting the handler (and spamming
+        -- "Network overwrite: Bullet Damage" in the console).
+        local bound = false
+        if type(network.Add) == "function" then
+            local ok = pcall(network.Add, network, "Bullet Damage", function(a1, a2, a3, a4)
                 if not hitmarkerActive then return end
                 confirmNewestShot(type(a3) == "number" and a3 or nil)
             end)
+            bound = ok
         end
-        if not conn then
-            conn = tryBind("on", "Bullet Damage", function(a1, a2, a3, a4)
+        if not bound and type(network.Connect) == "function" then
+            local ok = pcall(network.Connect, network, "Bullet Damage", function(a1, a2, a3, a4)
                 if not hitmarkerActive then return end
                 confirmNewestShot(type(a3) == "number" and a3 or nil)
             end)
+            bound = ok
+        end
+        if not bound and type(network.on) == "function" then
+            local ok = pcall(network.on, network, "Bullet Damage", function(a1, a2, a3, a4)
+                if not hitmarkerActive then return end
+                confirmNewestShot(type(a3) == "number" and a3 or nil)
+            end)
+            bound = ok
         end
 
-        if conn then
+        if bound then
             bulletDamageHooked = true
-            bulletDamageConn = conn
+            bulletDamageConn = true
         end
     end
     connectBulletDamage()
