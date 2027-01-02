@@ -18,7 +18,7 @@ return function(Ctx)
 
     local function resolvePlayerClass()
         local ok, pc = pcall(function()
-            return require(ReplicatedStorage.Client.Classes.Players).get()
+            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc then
             State.PlayerClass = pc
@@ -26,14 +26,18 @@ return function(Ctx)
         end
     end
 
-    resolvePlayerClass()
+    -- Defer the first class resolution so it doesn't block module load; the
+    -- CharacterAdded handler above re-resolves on spawn anyway.
+    task.defer(resolvePlayerClass)
     if State.Connections.charClassConn then State.Connections.charClassConn:Disconnect() end
-    State.Connections.charClassConn = LocalPlayer.CharacterAdded:Connect(resolvePlayerClass)
+    State.Connections.charClassConn = LocalPlayer.CharacterAdded:Connect(function()
+        task.defer(resolvePlayerClass)
+    end)
 
     local function FetchPlayerClass()
         if not State.PlayerClass then
             local ok, pc = pcall(function()
-                return require(ReplicatedStorage.Client.Classes.Players).get()
+                return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
             end)
             if ok and pc then State.PlayerClass = pc end
         end
@@ -42,7 +46,7 @@ return function(Ctx)
 
     local function getPlayerChar()
         local ok, pc = pcall(function()
-            return require(ReplicatedStorage.Client.Classes.Players).get()
+            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc and pc.Character then return pc.Character end
 
@@ -177,7 +181,7 @@ return function(Ctx)
 
     local function getStatsClass()
         local okF, Framework = pcall(function()
-            return require(Services.ReplicatedFirst.Framework)
+            return Ctx.Require(Services.ReplicatedFirst.Framework)
         end)
         if not okF or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
             return nil
@@ -358,8 +362,8 @@ return function(Ctx)
     local function getJumpConfig()
         if jumpConfig ~= nil then return jumpConfig end
         local ok, cfg = pcall(function()
-            return require(Services.ReplicatedFirst.Framework)
-                :require("Configs", "Character").Jump
+            local Framework = Ctx.Require(Services.ReplicatedFirst.Framework)
+            return Framework and Framework.require("Configs", "Character").Jump or nil
         end)
         jumpConfig = (ok and type(cfg) == "table" and cfg) or false
         return jumpConfig

@@ -117,4 +117,17 @@ return function(Ctx)
     Ctx.ESP     = Ctx.ESP     or {}
     Ctx.Combat  = Ctx.Combat  or {}
     Ctx.UI      = Ctx.UI      or {}
+
+    -- Shared require cache: modules are resolved once per path and cached, so
+    -- the same client library / class isn't re-required (and re-loaded) every
+    -- time a feature module asks for it. Players class, Framework, Bullets and
+    -- Network are each asked for by several modules.
+    local requireCache = {}
+    local function cachedRequire(path)
+        if requireCache[path] ~= nil then return requireCache[path] end
+        local ok, result = pcall(require, path)
+        requireCache[path] = ok and result or false
+        return requireCache[path]
+    end
+    Ctx.Require = cachedRequire
 end

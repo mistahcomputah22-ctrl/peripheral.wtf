@@ -447,7 +447,7 @@ return function(Ctx)
         if cls and cls.Character and cls.Character.Actions then return cls end
 
         local ok, pc = pcall(function()
-            return require(ReplicatedStorage.Client.Classes.Players).get()
+            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc and pc.Character and pc.Character.Actions then
             State.PlayerClass = pc

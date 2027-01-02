@@ -223,7 +223,7 @@ return function(Ctx)
 
     local function getPlayerClass()
         local ok, pc = pcall(function()
-            return require(ReplicatedStorage.Client.Classes.Players).get()
+            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc then return pc end
         return nil

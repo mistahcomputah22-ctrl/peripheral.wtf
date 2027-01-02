@@ -185,7 +185,7 @@ return function(Ctx)
         end
 
         local ok, pc = pcall(function()
-            return require(ReplicatedStorage.Client.Classes.Players).get()
+            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if not ok or not pc or not pc.Character then
             if not enabled then
@@ -221,7 +221,7 @@ return function(Ctx)
                     task.wait(0.05)
                     if not State.allFireModes then return end
                     local ok2, pc2 = pcall(function()
-                        return require(ReplicatedStorage.Client.Classes.Players).get()
+                        return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
                     end)
                     if not ok2 or not pc2 or not pc2.Character then return end
                     local inner2 = unwrapItem(pc2.Character.EquippedItem)
@@ -261,7 +261,7 @@ return function(Ctx)
             State.fireModeEquipConn = nil
         end
         local ok, pc = pcall(function()
-            return require(ReplicatedStorage.Client.Classes.Players).get()
+            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if not ok or not pc or not pc.Character then return end
 
