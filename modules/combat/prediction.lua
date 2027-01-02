@@ -107,6 +107,23 @@ local msqrt       = Ctx.Math.msqrt
 
             local uid = player.UserId
             local tracker = State.VelocityTracker[uid]
+            if not tracker then
+                -- First time seeing this player: seed the tracker with the
+                -- current position so dt is valid on the next frame.
+                tracker = {
+                    lastPosX    = hrp.Position.X,
+                    lastPosY    = hrp.Position.Y,
+                    lastPosZ    = hrp.Position.Z,
+                    lastTick    = now,
+                    smoothed    = ZERO,
+                    lastHDirX   = 0,
+                    lastHDirZ   = 0,
+                    hDirChanges = 0,
+                    jitterScore = 0,
+                }
+                State.VelocityTracker[uid] = tracker
+                continue
+            end
 
             local dt = now - tracker.lastTick
             if dt < 0.01 then continue end
