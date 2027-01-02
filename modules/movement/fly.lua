@@ -203,10 +203,11 @@ return function(Ctx)
 
         local mag = msqrt(moveX * moveX + moveY * moveY + moveZ * moveZ)
 
-        -- Only engage fly when there is actual movement input. This prevents
-        -- PlatformStand + AssemblyLinearVelocity from fighting normal walking
-        -- on the ground (which causes rubberbanding). When idle, cancel
-        -- momentum and release PlatformStand so the Humanoid regains control.
+        -- Only drive AssemblyLinearVelocity when there is actual fly input.
+        -- When idle on the ground, leave velocity alone so the Humanoid's
+        -- normal walking/running works — zeroing it every Stepped frame fought
+        -- the physics engine and caused rubberbanding (couldn't reach doors,
+        -- cabinets, or interact).
         if mag > 0 then
             if not isFlying then
                 startFlying(hum)
@@ -220,9 +221,12 @@ return function(Ctx)
         else
             if isFlying then
                 stopFlying(activeHum or hum)
+                -- Cancel airborne hover momentum when releasing fly keys.
+                hrp.AssemblyLinearVelocity = ZERO
+                Fly.realVelocity = ZERO
             end
-            hrp.AssemblyLinearVelocity = ZERO
-            Fly.realVelocity = ZERO
+            -- Not flying: never touch AssemblyLinearVelocity. Ground movement
+            -- belongs to the Humanoid.
         end
     end
 
