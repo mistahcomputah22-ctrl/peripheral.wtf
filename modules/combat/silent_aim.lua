@@ -440,6 +440,12 @@ return function(Ctx)
             if chatMod then chatLib = require(chatMod) end
         end)
 
+        -- Idempotency guard: re-requiring this chunk must not stack a new
+        -- Bullets.Fire wrapper over an already-installed one. State persists
+        -- across requires, so if State.originalFire is set, Bullets.Fire is
+        -- already wrapped and we bail out instead of wrapping the wrapper.
+        if State.originalFire then return end
+
         State.originalFire         = Bullets.Fire
         State.originalFireFunction = Bullets.Fire
 
