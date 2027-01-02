@@ -24,6 +24,8 @@ return function(Ctx)
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Network     = Ctx.Network
+    local V3          = Ctx.Math.V3
+    local CFrame      = Ctx.Math.CFrame
 
     local Melee = {}
     Ctx.Melee = Melee
@@ -79,12 +81,8 @@ return function(Ctx)
         -- without walking the entire map's descendants every tick.
         local zombies = Workspace:FindFirstChild("Zombies")
         if not zombies then return end
-        for _, z in ipairs(zombies:GetChildren()) do
-            if z:IsA("Model") then
-                setZombieHealth(z, value)
-            end
-        end
-        -- Also cover nested models inside the folder (e.g. grouped spawners).
+        -- GetDescendants already includes direct children, so one pass pins
+        -- every zombie model in the folder instead of walking it twice each tick.
         for _, d in ipairs(zombies:GetDescendants()) do
             if d:IsA("Model") then
                 setZombieHealth(d, value)
@@ -138,6 +136,10 @@ return function(Ctx)
 
         -- Continuous re-pin: the game resets zombie health, so re-apply once
         -- per second to keep it pinned at the target value.
+        if meleeState.zombiePinConn then
+            meleeState.zombiePinConn:Disconnect()
+            meleeState.zombiePinConn = nil
+        end
         local lastPin = 0
         meleeState.zombiePinConn = RunService.Heartbeat:Connect(function()
             local now = tick()
@@ -179,12 +181,12 @@ return function(Ctx)
             local lname = type(name) == "string" and name:lower() or ""
             -- Plain finds: "melee"/"hit" contain no pattern magic, so the
             -- result is identical to the pattern form but skips the matcher.
+            local sendArgs = { ... }
             if lname:find("melee", 1, true) and lname:find("hit", 1, true) then
-                local args = { ... }
                 -- Packet shape: WeaponId, AttackId, RayOrigin, RayDirection, Position
-                if #args >= 5 then
-                    local position = args[5]
-                    local rayDirection = args[4]
+                if #sendArgs >= 5 then
+                    local position = sendArgs[5]
+                    local rayDirection = sendArgs[4]
                     if typeof(position) == "Vector3" then
                         -- Rework: rewrite RayOrigin behind the hit position so
                         -- the server registers the hit as coming from the
@@ -193,12 +195,14 @@ return function(Ctx)
                         local dist = type(globals.MeleeBackshotDist) == "number"
                             and globals.MeleeBackshotDist or 8
                         if typeof(rayDirection) == "Vector3" and rayDirection.Magnitude > 0 then
-                            args[3] = position - rayDirection.Unit * dist
+                            sendArgs[3] = position - rayDirection.Unit * dist
                         end
                     end
                 end
             end
-            return origSend(self, name, ...)
+            -- NOTE: sendArgs (not the raw varargs) is forwarded so the
+            -- RayOrigin rewrite above actually reaches the server.
+            return origSend(self, name, table.unpack(sendArgs))
         end
 
         local okSet = pcall(function()
@@ -295,7 +299,7 @@ return function(Ctx)
 
             -- Yaw-face the target so the melee raycast connects.
             local target = best.Position
-            local flat = Vector3.new(target.X, pos.Y, target.Z)
+            local flat = V3(target.X, pos.Y, target.Z)
             if (flat - pos).Magnitude > 0.1 then
                 hrp.CFrame = CFrame.new(pos, flat)
             end
@@ -332,10 +336,11 @@ return function(Ctx)
         if range then globals.ZombieFarm.Range = range end
         if interval then globals.ZombieFarm.Interval = interval end
         globals.ZombieFarm.Enabled = enabled and true or false
-        -- Auto-swing removed: melee aura no longer swings automatically.
-        -- Swings are manual only; this toggle keeps the flag synced for UI
-        -- consistency but does not drive the Begin/End pulse.
-        stopFarm()
+        if enabled then
+            startFarm()   -- drives the Begin/End pulse against the nearest zombie
+        else
+            stopFarm()
+        end
     end
 
     function Melee.cleanup()

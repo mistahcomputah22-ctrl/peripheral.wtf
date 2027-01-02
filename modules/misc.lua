@@ -7,16 +7,18 @@ return function(Ctx)
     local Workspace   = Services.Workspace
     local LocalPlayer = Services.LocalPlayer
     local UserInputService = Services.UserInputService
+    local ReplicatedStorage = Services.ReplicatedStorage
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Reflection  = Ctx.Reflection
+    local CFrame      = Ctx.Math.CFrame
     if type(Reflection) ~= "table" then
         error("[peripheral.wtf] core/reflection.lua must load before misc.lua")
     end
 
     local function resolvePlayerClass()
         local ok, pc = pcall(function()
-            return require(game:GetService("ReplicatedStorage").Client.Classes.Players).get()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc then
             State.PlayerClass = pc
@@ -31,7 +33,7 @@ return function(Ctx)
     local function FetchPlayerClass()
         if not State.PlayerClass then
             local ok, pc = pcall(function()
-                return require(game:GetService("ReplicatedStorage").Client.Classes.Players).get()
+                return require(ReplicatedStorage.Client.Classes.Players).get()
             end)
             if ok and pc then State.PlayerClass = pc end
         end
@@ -40,7 +42,7 @@ return function(Ctx)
 
     local function getPlayerChar()
         local ok, pc = pcall(function()
-            return require(game:GetService("ReplicatedStorage").Client.Classes.Players).get()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc and pc.Character then return pc.Character end
 
@@ -166,7 +168,7 @@ return function(Ctx)
 
     local function getStatsClass()
         local okF, Framework = pcall(function()
-            return require(game:GetService("ReplicatedFirst").Framework)
+            return require(Services.ReplicatedFirst.Framework)
         end)
         if not okF or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
             return nil
@@ -319,7 +321,7 @@ return function(Ctx)
             if chatLib and chatLib.Send then
                 pcall(chatLib.Send, chatLib, text)
             else
-                local remote    = game:GetService("ReplicatedStorage"):FindFirstChild("DefaultChatSystemChatEvents")
+                local remote    = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
                 local sayRemote = remote and remote:FindFirstChild("SayMessageRequest")
                 if sayRemote then pcall(sayRemote.FireServer, sayRemote, text, "All") end
             end
@@ -346,7 +348,7 @@ return function(Ctx)
     local function getJumpConfig()
         if jumpConfig ~= nil then return jumpConfig end
         local ok, cfg = pcall(function()
-            return require(game:GetService("ReplicatedFirst").Framework)
+            return require(Services.ReplicatedFirst.Framework)
                 :require("Configs", "Character").Jump
         end)
         jumpConfig = (ok and type(cfg) == "table" and cfg) or false
@@ -414,6 +416,8 @@ return function(Ctx)
     local noFallDamageConn = nil
     local noFallLastState = nil
     local noFallWasFalling = false
+    local noFallSendHooked = false
+    local noFallOrigSend = nil
     local function applyNoFallDamage(enabled)
         if noFallDamageConn then
             noFallDamageConn:Disconnect()
@@ -421,6 +425,16 @@ return function(Ctx)
         end
         noFallLastState = nil
         noFallWasFalling = false
+        -- Remove the fall-damage packet hook when the feature is disabled so
+        -- network.Send stops filtering fall/damage packets after toggle-off.
+        if noFallSendHooked then
+            local network = Ctx.Network
+            if network and type(network.Send) == "function" then
+                network.Send = noFallOrigSend
+            end
+            noFallSendHooked = false
+            noFallOrigSend = nil
+        end
         if not enabled then return end
 
         local char = LocalPlayer.Character
@@ -460,7 +474,8 @@ return function(Ctx)
         -- Also drop fall-damage network packets.
         local network = Ctx.Network
         if network and type(network.Send) == "function" then
-            local origSend = network.Send
+            if noFallSendHooked then return end
+            noFallOrigSend = network.Send
             network.Send = function(self, name, ...)
                 local lname = type(name) == "string" and name:lower() or ""
                 if lname:find("fall", 1, true) or lname:find("damage", 1, true) then
@@ -468,8 +483,9 @@ return function(Ctx)
                         return -- drop fall damage packets entirely
                     end
                 end
-                return origSend(self, name, ...)
+                return noFallOrigSend(self, name, ...)
             end
+            noFallSendHooked = true
         end
     end
     State.applyNoFallDamage = applyNoFallDamage
@@ -487,8 +503,8 @@ return function(Ctx)
         end
         if not enabled then return end
         local ok, VirtualUser = pcall(function()
-            return (type(cloneref) == "function" and cloneref(game:GetService("VirtualUser")))
-                or game:GetService("VirtualUser")
+            return (type(cloneref) == "function" and cloneref(Services.VirtualUser))
+                or Services.VirtualUser
         end)
         if not ok or not VirtualUser then
             warn("[peripheral.wtf] Anti-AFK: VirtualUser unavailable")

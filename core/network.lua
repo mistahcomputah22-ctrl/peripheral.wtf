@@ -6,7 +6,7 @@ return function(Ctx)
     local LocalPlayer = Services.LocalPlayer
     local globals     = Ctx.globals
 
-    local network  = require(game:GetService("ReplicatedStorage").Client.Libraries.Network)
+    local network  = require(Services.ReplicatedStorage.Client.Libraries.Network)
     local oldSend  = network.Send
     local oldFetch = network.Fetch
 

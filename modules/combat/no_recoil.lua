@@ -660,7 +660,7 @@ return function(Ctx)
         return setmetatable({}, {
             __index = function(_, key)
                 local value = current[key]
-                if type(value) == "number"
+                if type(value) == "number" and type(key) == "string"
                     and (RECOIL_STAT_KEYS[key] or RECOIL_STAT_KEYS[key:lower()]) then
                     return value * keep
                 end

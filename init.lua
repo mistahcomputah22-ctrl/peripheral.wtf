@@ -2810,9 +2810,6 @@ end
 
 ]=],
     ["core/services.lua"] = [=[
---!optimize 2
---!nocheck
-
 return function(Ctx)
     local Players           = game:GetService("Players")
     local RunService        = game:GetService("RunService")
@@ -2821,6 +2818,8 @@ return function(Ctx)
     local Lighting          = game:GetService("Lighting")
     local Workspace         = game:GetService("Workspace")
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local ReplicatedFirst   = game:GetService("ReplicatedFirst")
+    local VirtualUser       = game:GetService("VirtualUser")
     local LocalPlayer       = Players.LocalPlayer
 
     -- Mirror of Services.Camera, kept in sync by the handler below; the ESP
@@ -2835,6 +2834,8 @@ return function(Ctx)
         Lighting          = Lighting,
         Workspace         = Workspace,
         ReplicatedStorage = ReplicatedStorage,
+        ReplicatedFirst   = ReplicatedFirst,
+        VirtualUser       = VirtualUser,
         LocalPlayer       = LocalPlayer,
         Camera            = Workspace.CurrentCamera,
     }
@@ -2852,15 +2853,21 @@ return function(Ctx)
         huge   = math.huge,
         V2     = V2,
         V3     = V3,
+        CFrame = CFrame,
         RGB    = Color3.fromRGB,
         mfloor = math.floor,
         mabs   = math.abs,
         msqrt  = math.sqrt,
     }
 
-    local Configs = ReplicatedStorage:WaitForChild("Client"):WaitForChild("Configs")
+    -- FindFirstChild instead of WaitForChild: a missing Client/Configs path
+    -- (executor cache, stripped place, etc.) must not yield forever and block
+    -- the whole loader. resolveModule treats a nil Configs as "no data".
+    local ClientFolder = ReplicatedStorage:FindFirstChild("Client")
+    local Configs      = ClientFolder and ClientFolder:FindFirstChild("Configs")
 
     local function resolveModule(name: string): any
+        if not Configs then return nil end
         local mod = Configs:FindFirstChild(name)
         if not mod then return nil end
         local ok, data = pcall(require, mod)
@@ -3412,7 +3419,7 @@ return function(Ctx)
     local LocalPlayer = Services.LocalPlayer
     local globals     = Ctx.globals
 
-    local network  = require(game:GetService("ReplicatedStorage").Client.Libraries.Network)
+    local network  = require(Services.ReplicatedStorage.Client.Libraries.Network)
     local oldSend  = network.Send
     local oldFetch = network.Fetch
 
@@ -4409,10 +4416,10 @@ return function(Ctx)
         end
     end
 
-    -- Re-assert on both scheduler phases: whichever one AR2's controller
-    -- writes in, one of ours runs after it and before the frame renders.
-    State.Connections.lightingConn  = RunService.RenderStepped:Connect(tickLighting)
-    State.Connections.lightingConn2 = RunService.Heartbeat:Connect(tickLighting)
+    -- Re-assert lighting once per frame. RenderStepped runs after AR2's
+    -- controller writes and before the frame renders, so one phase is enough;
+    -- the old duplicate Heartbeat connection re-ran the same work every frame.
+    State.Connections.lightingConn = RunService.RenderStepped:Connect(tickLighting)
 
     local function getLightingModeValues()
         local values  = { "Main Menu" }
@@ -4512,6 +4519,7 @@ end
 
 return function(Ctx)
     local CollectionService = Ctx.Services.CollectionService
+    local Workspace         = Ctx.Services.Workspace
     local State             = Ctx.State
     local World             = Ctx.World
 
@@ -4529,7 +4537,7 @@ return function(Ctx)
     local function refreshEntityFolders()
         table.clear(entityFolders)
         for _, name in ipairs(ENTITY_FOLDER_NAMES) do
-            local folder = workspace:FindFirstChild(name)
+            local folder = Workspace:FindFirstChild(name)
             if folder then
                 table.insert(entityFolders, folder)
             end
@@ -4584,10 +4592,10 @@ return function(Ctx)
     local function startWallbangTagging()
         if State.wallbangTagConn then return end
         refreshEntityFolders()
-        for _, part in ipairs(workspace:GetDescendants()) do
+        for _, part in ipairs(Workspace:GetDescendants()) do
             tagWallbangPart(part)
         end
-        State.wallbangTagConn = workspace.DescendantAdded:Connect(function(d)
+        State.wallbangTagConn = Workspace.DescendantAdded:Connect(function(d)
             if d:IsA("BasePart") then
                 -- The entity folders may not have existed when tagging started
                 -- (a Zombies/Corpses/Vehicles folder created later). Re-resolve
@@ -4721,7 +4729,7 @@ return function(Ctx)
     end
 
     local function bulletTracer(origin, position, transparency, color, lifetime)
-        local terrain = workspace.Terrain
+        local terrain = Services.Workspace:FindFirstChildOfClass("Terrain")
         local a0 = Instance.new("Attachment")
         local a1 = Instance.new("Attachment")
         a0.Position = origin
@@ -4756,7 +4764,9 @@ return function(Ctx)
 
     -- Only touch a Drawing property when its value actually changed, so a
     -- static crosshair costs zero property writes per frame.
-    local propCache = {}
+    -- Weak keys: destroyed Drawing objects can be GC'd instead of being pinned
+-- forever by the cache (each Drawing held a strong reference otherwise).
+local propCache = setmetatable({}, { __mode = "k" })
     local function setProp(obj, prop, value)
         local c = propCache[obj]
         if not c then
@@ -5280,7 +5290,7 @@ local hitSound = Instance.new("Sound")
     -- never moderated. Plays at 100% volume.
     hitSound.SoundId = "rbxasset://sounds/bip.wav"
     hitSound.Volume  = 1
-    hitSound.Parent  = workspace
+    hitSound.Parent  = Services.Workspace
 
     local function playHitSound()
         if not hitSound then return end
@@ -5353,12 +5363,12 @@ local hitSound = Instance.new("Sound")
         -- Try the direct library path first (works in AR2), then fall back to
         -- the Framework require path used by other modules.
         local ok, Bullets = pcall(function()
-            return require(game:GetService("ReplicatedStorage").Client.Libraries.Bullets)
+            return require(Services.ReplicatedStorage.Client.Libraries.Bullets)
         end)
         if ok and type(Bullets) == "table" then return Bullets end
 
         local ok2, Framework = pcall(function()
-            return require(game:GetService("ReplicatedFirst").Framework)
+            return require(Services.ReplicatedFirst.Framework)
         end)
         if not ok2 or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
             return nil
@@ -5493,7 +5503,7 @@ local hitSound = Instance.new("Sound")
     local function connectBulletDamage()
         if bulletDamageHooked then return end
         local ok, network = pcall(function()
-            return require(game:GetService("ReplicatedStorage").Client.Libraries.Network)
+            return require(Services.ReplicatedStorage.Client.Libraries.Network)
         end)
         if not ok or type(network) ~= "table" then return end
 
@@ -5553,16 +5563,18 @@ return function(Ctx)
     local Workspace   = Services.Workspace
     local LocalPlayer = Services.LocalPlayer
     local UserInputService = Services.UserInputService
+    local ReplicatedStorage = Services.ReplicatedStorage
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Reflection  = Ctx.Reflection
+    local CFrame      = Ctx.Math.CFrame
     if type(Reflection) ~= "table" then
         error("[peripheral.wtf] core/reflection.lua must load before misc.lua")
     end
 
     local function resolvePlayerClass()
         local ok, pc = pcall(function()
-            return require(game:GetService("ReplicatedStorage").Client.Classes.Players).get()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc then
             State.PlayerClass = pc
@@ -5577,7 +5589,7 @@ return function(Ctx)
     local function FetchPlayerClass()
         if not State.PlayerClass then
             local ok, pc = pcall(function()
-                return require(game:GetService("ReplicatedStorage").Client.Classes.Players).get()
+                return require(ReplicatedStorage.Client.Classes.Players).get()
             end)
             if ok and pc then State.PlayerClass = pc end
         end
@@ -5586,7 +5598,7 @@ return function(Ctx)
 
     local function getPlayerChar()
         local ok, pc = pcall(function()
-            return require(game:GetService("ReplicatedStorage").Client.Classes.Players).get()
+            return require(ReplicatedStorage.Client.Classes.Players).get()
         end)
         if ok and pc and pc.Character then return pc.Character end
 
@@ -5712,7 +5724,7 @@ return function(Ctx)
 
     local function getStatsClass()
         local okF, Framework = pcall(function()
-            return require(game:GetService("ReplicatedFirst").Framework)
+            return require(Services.ReplicatedFirst.Framework)
         end)
         if not okF or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
             return nil
@@ -5865,7 +5877,7 @@ return function(Ctx)
             if chatLib and chatLib.Send then
                 pcall(chatLib.Send, chatLib, text)
             else
-                local remote    = game:GetService("ReplicatedStorage"):FindFirstChild("DefaultChatSystemChatEvents")
+                local remote    = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
                 local sayRemote = remote and remote:FindFirstChild("SayMessageRequest")
                 if sayRemote then pcall(sayRemote.FireServer, sayRemote, text, "All") end
             end
@@ -5892,7 +5904,7 @@ return function(Ctx)
     local function getJumpConfig()
         if jumpConfig ~= nil then return jumpConfig end
         local ok, cfg = pcall(function()
-            return require(game:GetService("ReplicatedFirst").Framework)
+            return require(Services.ReplicatedFirst.Framework)
                 :require("Configs", "Character").Jump
         end)
         jumpConfig = (ok and type(cfg) == "table" and cfg) or false
@@ -5960,6 +5972,8 @@ return function(Ctx)
     local noFallDamageConn = nil
     local noFallLastState = nil
     local noFallWasFalling = false
+    local noFallSendHooked = false
+    local noFallOrigSend = nil
     local function applyNoFallDamage(enabled)
         if noFallDamageConn then
             noFallDamageConn:Disconnect()
@@ -5967,6 +5981,16 @@ return function(Ctx)
         end
         noFallLastState = nil
         noFallWasFalling = false
+        -- Remove the fall-damage packet hook when the feature is disabled so
+        -- network.Send stops filtering fall/damage packets after toggle-off.
+        if noFallSendHooked then
+            local network = Ctx.Network
+            if network and type(network.Send) == "function" then
+                network.Send = noFallOrigSend
+            end
+            noFallSendHooked = false
+            noFallOrigSend = nil
+        end
         if not enabled then return end
 
         local char = LocalPlayer.Character
@@ -6006,7 +6030,8 @@ return function(Ctx)
         -- Also drop fall-damage network packets.
         local network = Ctx.Network
         if network and type(network.Send) == "function" then
-            local origSend = network.Send
+            if noFallSendHooked then return end
+            noFallOrigSend = network.Send
             network.Send = function(self, name, ...)
                 local lname = type(name) == "string" and name:lower() or ""
                 if lname:find("fall", 1, true) or lname:find("damage", 1, true) then
@@ -6014,8 +6039,9 @@ return function(Ctx)
                         return -- drop fall damage packets entirely
                     end
                 end
-                return origSend(self, name, ...)
+                return noFallOrigSend(self, name, ...)
             end
+            noFallSendHooked = true
         end
     end
     State.applyNoFallDamage = applyNoFallDamage
@@ -6033,8 +6059,8 @@ return function(Ctx)
         end
         if not enabled then return end
         local ok, VirtualUser = pcall(function()
-            return (type(cloneref) == "function" and cloneref(game:GetService("VirtualUser")))
-                or game:GetService("VirtualUser")
+            return (type(cloneref) == "function" and cloneref(Services.VirtualUser))
+                or Services.VirtualUser
         end)
         if not ok or not VirtualUser then
             warn("[peripheral.wtf] Anti-AFK: VirtualUser unavailable")
@@ -6122,7 +6148,7 @@ return function(Ctx)
 
     local function getFramework()
         local ok, Framework = pcall(function()
-            return require(game:GetService("ReplicatedFirst").Framework)
+            return require(Services.ReplicatedFirst.Framework)
         end)
         if not ok or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
             return nil
@@ -6281,8 +6307,8 @@ return function(Ctx)
     local isFlying = false
     local wasPlatformStand = false
 
-    -- 25 studs/s vertical + horizontal (matches requested ladder speed)
-    local FLY_SPEED = 25
+    -- Fly speed is resolved per frame in updateFly so the Speed slider
+    -- takes effect without re-injecting. Default is 25 studs/s.
 
     local KC_W     = Enum.KeyCode.W
     local KC_S     = Enum.KeyCode.S
@@ -6292,21 +6318,6 @@ return function(Ctx)
     local KC_LCTRL = Enum.KeyCode.LeftControl
 
     local msqrt = math.sqrt
-
-    -- Get the game's character wrapper (optional, for future use)
-    local function getCharWrapper()
-        local Framework = game:GetService("ReplicatedFirst").Framework
-        if not Framework then return nil end
-        local ok, req = pcall(function() return require(Framework) end)
-        if not ok or not req then return nil end
-        local Classes = req.Classes
-        if not Classes then return nil end
-        local Players = Classes.Players
-        if not Players then return nil end
-        local playerWrapper = Players.get()
-        if not playerWrapper then return nil end
-        return playerWrapper.Character
-    end
 
     local function getCharacter()
         local char = LocalPlayer.Character
@@ -6332,7 +6343,7 @@ return function(Ctx)
     local telemetryStubbed = false
 
     local function requireFramework()
-        local Framework = game:GetService("ReplicatedFirst").Framework
+        local Framework = Services.ReplicatedFirst.Framework
         if not Framework then return nil end
         local ok, req = pcall(function() return require(Framework) end)
         if not ok or not req then return nil end
@@ -6446,11 +6457,13 @@ return function(Ctx)
         if UserInputService:IsKeyDown(KC_SPACE) then moveY = 1 end
         if UserInputService:IsKeyDown(KC_LCTRL) then moveY = -1 end
 
-        -- Normalize and scale to FLY_SPEED
+        -- Normalize and scale to fly speed (read live so the slider works)
         local velocity = V3(moveX, moveY, moveZ)
         local mag = msqrt(velocity.X * velocity.X + velocity.Y * velocity.Y + velocity.Z * velocity.Z)
         if mag > 0 then
-            velocity = V3(velocity.X / mag, velocity.Y / mag, velocity.Z / mag) * FLY_SPEED
+            local speed = globals and type(globals.Fly) == "table" and globals.Fly.Speed or 25
+            if type(speed) ~= "number" or speed <= 0 then speed = 25 end
+            velocity = V3(velocity.X / mag, velocity.Y / mag, velocity.Z / mag) * speed
         end
 
         -- Drive HRP via AssemblyLinearVelocity -- physics interpolates, no teleport
@@ -6486,6 +6499,14 @@ return function(Ctx)
     function Fly.disable()
         globals.Fly.Enabled = false
         disconnectWatchers()
+        restore()
+    end
+
+    function Fly.cleanup()
+        globals.Fly.Enabled = false
+        disconnectWatchers()
+        if charAddedConn then charAddedConn:Disconnect() charAddedConn = nil end
+        if charRemovingConn then charRemovingConn:Disconnect() charRemovingConn = nil end
         restore()
     end
 
@@ -6539,6 +6560,7 @@ return function(Ctx)
     local State       = Ctx.State
     local globals     = Ctx.globals
     local ESP         = Ctx.ESP
+    local V3          = Ctx.Math.V3
 
     local function IsTeammate(player)
         return LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team
@@ -6556,9 +6578,16 @@ return function(Ctx)
 
     local _wallbangFilterList = { false, false }
     -- Reused instead of allocating a fresh { inst } per penetration layer.
-    -- Assigning FilterDescendantsInstances snapshots the array, so the same
-    -- table can be rewritten and reassigned on every use.
+    -- Assigning the filter list snapshots the array, so the same table can be
+    -- rewritten and reassigned on every use.
     local _wallbangExitList = {}
+
+    -- RaycastParams.FilterDescendantsInstances was renamed ExcludeInstances on
+    -- newer clients; try both names so the filter applies under either API.
+    local function applyFilter(rp, list)
+        local ok = pcall(function() rp.FilterDescendantsInstances = list end)
+        if not ok then pcall(function() rp.ExcludeInstances = list end) end
+    end
 
     -- A wallbang resolve typically spends two raycasts per penetrated layer.
     -- IsVisible charges this flat cost against the frame's raycast budget so
@@ -6569,7 +6598,8 @@ return function(Ctx)
         local depth     = State.wallbangDepth
         local direction = targetPos - origin
         local remaining = direction.Magnitude
-        local deflect   = direction.Unit
+        -- origin == targetPos gives a zero vector; Unit on it would throw.
+        local deflect   = remaining > 0.0001 and direction.Unit or V3(0, 0, 1)
         local rayOrigin = origin
         local layers    = 0
 
@@ -6578,10 +6608,10 @@ return function(Ctx)
         for i = 3, #_wallbangFilterList do _wallbangFilterList[i] = nil end
 
         local rp = _wallbangPenetrateRP
-        rp.FilterDescendantsInstances = _wallbangFilterList
+        applyFilter(rp, _wallbangFilterList)
 
         while remaining > 0.5 and depth > 0 and layers < 16 do
-            local result = workspace:Raycast(rayOrigin, deflect * math.min(remaining, 2000), rp)
+            local result = Workspace:Raycast(rayOrigin, deflect * math.min(remaining, 2000), rp)
             if not result then
                 return true, rayOrigin + deflect * remaining, depth, deflect
             end
@@ -6591,8 +6621,8 @@ return function(Ctx)
 
             _wallbangExitList[1] = inst
             _wallbangExitList[2] = nil
-            _wallbangExitRp.FilterDescendantsInstances = _wallbangExitList
-            local backHit = workspace:Raycast(result.Position + deflect * 0.05, deflect * inst.Size.Magnitude, _wallbangExitRp)
+            applyFilter(_wallbangExitRp, _wallbangExitList)
+            local backHit = Workspace:Raycast(result.Position + deflect * 0.05, deflect * inst.Size.Magnitude, _wallbangExitRp)
             local thickness = backHit
                 and (backHit.Position - result.Position).Magnitude
                 or  inst.Size:Dot(normal:Abs())
@@ -6666,10 +6696,11 @@ return function(Ctx)
             local canHit, _, remainingDepth, _ = resolveThroughWall(camPos, pos, character)
             visible = canHit and remainingDepth > 0
         else
-            -- Use ExcludeInstances (newer, faster spatial query filter) instead of blacklist
+            -- RaycastParams filter list (FilterDescendantsInstances / ExcludeInstances
+            -- depending on client API version); blacklist-style entity filter.
             State.IgnoreList[1] = LocalPlayer.Character
             State.IgnoreList[2] = character
-            State.RayParams.ExcludeInstances = State.IgnoreList
+            applyFilter(State.RayParams, State.IgnoreList)
 
             local result = Workspace:Raycast(camPos, pos - camPos, State.RayParams)
             visible = result == nil
@@ -7174,6 +7205,13 @@ return function(Ctx)
         and setrenderproperty
         or function(obj, prop, value) obj[prop] = value end
 
+    -- cloneref is executor-specific; fall back to the instance itself when it
+    -- is missing so ESP setup never throws on executors without it.
+    local function safeRef(inst)
+        if type(cloneref) == "function" then return cloneref(inst) end
+        return inst
+    end
+
     local BLACK     = RGB(0, 0, 0)
     local TEXT_GREY = RGB(215, 215, 215)
 
@@ -7437,14 +7475,14 @@ return function(Ctx)
             local charFolder = Workspace:FindFirstChild("Characters")
             if charFolder then
                 local byName = charFolder:FindFirstChild(playerRef.Name)
-                if byName and byName:IsA("Model") then return cloneref(byName) end
+                if byName and byName:IsA("Model") then return safeRef(byName) end
                 for _, model in ipairs(charFolder:GetChildren()) do
                     if model:IsA("Model") and Players:GetPlayerFromCharacter(model) == playerRef then
-                        return cloneref(model)
+                        return safeRef(model)
                     end
                 end
             end
-            return playerRef.Character and cloneref(playerRef.Character) or nil
+            return playerRef.Character and safeRef(playerRef.Character) or nil
         end
 
         local function handleCharacter(character)
@@ -7758,7 +7796,8 @@ return function(Ctx)
         local vpXHalf = vpX * 0.5
         local vpYHalf = vpY * 0.5
         local fovRad  = math.rad(Camera.FieldOfView)
-        local tanHf   = math.tan(fovRad * 0.5)
+        local tanHf   = mmax(math.tan(fovRad * 0.5), 0.0001)
+        -- FieldOfView of 0 makes tanHf == 0, which divides by zero below.
         local invTan  = 1 / tanHf
         local scaleX  = vpXHalf / (tanHf * (vpX / mmax(vpY, 1)))
         local scaleY  = vpYHalf * invTan
@@ -8280,7 +8319,9 @@ return function(Ctx)
     local MagicBullet = globals.MagicBullet
 
     local originRP = RaycastParams.new()
-    originRP.FilterType = Enum.RaycastFilterType.Exclude
+    local _rf      = Enum.RaycastFilterType
+    -- Exclude is the newer API name; Blacklist exists on every client version.
+    originRP.FilterType = _rf.Blacklist or _rf.Exclude
     local _originFilter = {}
     local ORIGIN_RADII  = { 3, 6 }
     local ORIGIN_STEPS  = 8
@@ -8421,8 +8462,12 @@ return function(Ctx)
             if found then newOrigin = shifted end
         end
 
-        finalPos = finalPos + (finalPos - newOrigin).Unit * MagicBullet.forwardNudge
-        return newOrigin, (finalPos - newOrigin).Unit
+        local deltaVec = finalPos - newOrigin
+        if deltaVec.Magnitude > 0.0001 then
+            finalPos = finalPos + deltaVec.Unit * MagicBullet.forwardNudge
+        end
+        -- newOrigin == finalPos yields a zero vector; Unit on it would throw.
+        return newOrigin, deltaVec.Magnitude > 0.0001 and deltaVec.Unit or V3(0, 0, 1)
     end
 
     local silentRP = RaycastParams.new()
@@ -8569,7 +8614,7 @@ return function(Ctx)
         for _ = 1, 8 do
             local tt = t + delay
             local h = 0.5 * tt * tt
-            local drop = useDrop and (0.5 * gravAbs * t * t) or 0
+            local drop = useDrop and (0.5 * gravAbs * tt * tt) or 0
             local mx = px + vx * tt + ax * h - ox
             local my = py + vy * tt + ay * h + drop - oy
             local mz = pz + vz * tt + az * h - oz
@@ -8581,7 +8626,7 @@ return function(Ctx)
 
         local tt = t + delay
         local h = 0.5 * tt * tt
-        local drop = useDrop and (0.5 * gravAbs * t * t) or 0
+        local drop = useDrop and (0.5 * gravAbs * tt * tt) or 0
         return V3(
             px + vx * tt + ax * h,
             py + vy * tt + ay * h + drop,
@@ -8590,7 +8635,8 @@ return function(Ctx)
     end
 
     local surfaceRP = RaycastParams.new()
-    surfaceRP.FilterType = Enum.RaycastFilterType.Exclude
+    -- Exclude is the newer API name; Blacklist exists on every client version.
+    surfaceRP.FilterType = _rf.Blacklist or _rf.Exclude
     local _surfaceFilter = {}
     local _surfaceCands = {}
 
@@ -8919,7 +8965,13 @@ return function(Ctx)
     -- Installed on every equip, so the game's own R keybind reloads while
     -- seated too — not just our R handler below.
     local function stripReloadSitting(item)
-        while type(item) == "table" do
+        -- Guard against cyclic __item chains (A -> B -> A or self-references)
+        -- which would otherwise loop forever and hang the executor.
+        local seen, steps = {}, 0
+        while type(item) == "table" and steps < 32 do
+            if seen[item] then break end
+            seen[item] = true
+            steps += 1
             if not item.__psReloadStripped then
                 local orig = item.OnReload
                 if type(orig) == "function" then
@@ -8990,7 +9042,11 @@ return function(Ctx)
                 if okRaw and rawItem then stripReloadSitting(rawItem) end
                 local inner = getEquippedInner()
                 if inner and inner.Name and type(getWeaponPhysics) == "function" then
-                    State.bulletSpeed, Constants.projectile_grav = getWeaponPhysics(inner.Name)
+                    -- NOTE: only bulletSpeed is stored on State. The gravity
+                    -- constant (Constants.projectile_grav) is read-only and
+                    -- consumed by aimbot/silent_aim, so per-weapon gravity
+                    -- must never overwrite it.
+                    State.bulletSpeed = getWeaponPhysics(inner.Name)
                 end
                 if State.allFireModesPending then
                     if type(applyAllFireModes) == "function" then
@@ -9392,7 +9448,7 @@ return function(Ctx)
         end
         if not enabled then return end
 
-        local UIS = game:GetService("UserInputService")
+        local UIS = Services.UserInputService
         local conns = {}
         State.Connections.vehicleCombat = conns
 
@@ -9500,6 +9556,8 @@ return function(Ctx)
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Network     = Ctx.Network
+    local V3          = Ctx.Math.V3
+    local CFrame      = Ctx.Math.CFrame
 
     local Melee = {}
     Ctx.Melee = Melee
@@ -9555,12 +9613,8 @@ return function(Ctx)
         -- without walking the entire map's descendants every tick.
         local zombies = Workspace:FindFirstChild("Zombies")
         if not zombies then return end
-        for _, z in ipairs(zombies:GetChildren()) do
-            if z:IsA("Model") then
-                setZombieHealth(z, value)
-            end
-        end
-        -- Also cover nested models inside the folder (e.g. grouped spawners).
+        -- GetDescendants already includes direct children, so one pass pins
+        -- every zombie model in the folder instead of walking it twice each tick.
         for _, d in ipairs(zombies:GetDescendants()) do
             if d:IsA("Model") then
                 setZombieHealth(d, value)
@@ -9614,6 +9668,10 @@ return function(Ctx)
 
         -- Continuous re-pin: the game resets zombie health, so re-apply once
         -- per second to keep it pinned at the target value.
+        if meleeState.zombiePinConn then
+            meleeState.zombiePinConn:Disconnect()
+            meleeState.zombiePinConn = nil
+        end
         local lastPin = 0
         meleeState.zombiePinConn = RunService.Heartbeat:Connect(function()
             local now = tick()
@@ -9655,12 +9713,12 @@ return function(Ctx)
             local lname = type(name) == "string" and name:lower() or ""
             -- Plain finds: "melee"/"hit" contain no pattern magic, so the
             -- result is identical to the pattern form but skips the matcher.
+            local sendArgs = { ... }
             if lname:find("melee", 1, true) and lname:find("hit", 1, true) then
-                local args = { ... }
                 -- Packet shape: WeaponId, AttackId, RayOrigin, RayDirection, Position
-                if #args >= 5 then
-                    local position = args[5]
-                    local rayDirection = args[4]
+                if #sendArgs >= 5 then
+                    local position = sendArgs[5]
+                    local rayDirection = sendArgs[4]
                     if typeof(position) == "Vector3" then
                         -- Rework: rewrite RayOrigin behind the hit position so
                         -- the server registers the hit as coming from the
@@ -9669,12 +9727,14 @@ return function(Ctx)
                         local dist = type(globals.MeleeBackshotDist) == "number"
                             and globals.MeleeBackshotDist or 8
                         if typeof(rayDirection) == "Vector3" and rayDirection.Magnitude > 0 then
-                            args[3] = position - rayDirection.Unit * dist
+                            sendArgs[3] = position - rayDirection.Unit * dist
                         end
                     end
                 end
             end
-            return origSend(self, name, ...)
+            -- NOTE: sendArgs (not the raw varargs) is forwarded so the
+            -- RayOrigin rewrite above actually reaches the server.
+            return origSend(self, name, table.unpack(sendArgs))
         end
 
         local okSet = pcall(function()
@@ -9771,7 +9831,7 @@ return function(Ctx)
 
             -- Yaw-face the target so the melee raycast connects.
             local target = best.Position
-            local flat = Vector3.new(target.X, pos.Y, target.Z)
+            local flat = V3(target.X, pos.Y, target.Z)
             if (flat - pos).Magnitude > 0.1 then
                 hrp.CFrame = CFrame.new(pos, flat)
             end
@@ -9808,10 +9868,11 @@ return function(Ctx)
         if range then globals.ZombieFarm.Range = range end
         if interval then globals.ZombieFarm.Interval = interval end
         globals.ZombieFarm.Enabled = enabled and true or false
-        -- Auto-swing removed: melee aura no longer swings automatically.
-        -- Swings are manual only; this toggle keeps the flag synced for UI
-        -- consistency but does not drive the Begin/End pulse.
-        stopFarm()
+        if enabled then
+            startFarm()   -- drives the Begin/End pulse against the nearest zombie
+        else
+            stopFarm()
+        end
     end
 
     function Melee.cleanup()
@@ -10495,7 +10556,7 @@ return function(Ctx)
         return setmetatable({}, {
             __index = function(_, key)
                 local value = current[key]
-                if type(value) == "number"
+                if type(value) == "number" and type(key) == "string"
                     and (RECOIL_STAT_KEYS[key] or RECOIL_STAT_KEYS[key:lower()]) then
                     return value * keep
                 end
@@ -10830,7 +10891,9 @@ return function(Ctx)
     local Combat           = Ctx.Combat
 
     local _resolveTargetRP = RaycastParams.new()
-    _resolveTargetRP.FilterType = Enum.RaycastFilterType.Exclude
+    local _rf              = Enum.RaycastFilterType
+    -- Exclude is the newer API name; Blacklist exists on every client version.
+    _resolveTargetRP.FilterType = _rf.Blacklist or _rf.Exclude
 
     local _resolveFilter = { false, false }
     local ABS_GRAV = mabs(Constants.projectile_grav)
@@ -12453,7 +12516,7 @@ end
 local function Cleanup()
     State.noRecoilWatchdog = false
 
-    if Ctx.Fly and Ctx.Fly.disable then pcall(Ctx.Fly.disable) end
+    if Ctx.Fly and Ctx.Fly.cleanup then pcall(Ctx.Fly.cleanup) end
     if Ctx.Visuals and Ctx.Visuals.cleanupHitmarker then pcall(Ctx.Visuals.cleanupHitmarker) end
     if Ctx.ESP and Ctx.ESP.cleanupWorldESP then pcall(Ctx.ESP.cleanupWorldESP) end
     if type(Ctx.NetworkRestore) == "function" then pcall(Ctx.NetworkRestore) end
@@ -12498,6 +12561,7 @@ local function Cleanup()
     if State.gunEquipConn                   then State.gunEquipConn:Disconnect() end
     if State.Connections.predConn           then State.Connections.predConn:Disconnect() end
     if State.Connections.weaponCharConn     then State.Connections.weaponCharConn:Disconnect() end
+    if State.Connections.infJumpConn        then State.Connections.infJumpConn:Disconnect() end
     if State.wallbangTagConn                then State.wallbangTagConn:Disconnect() end
     if State._muzzleCharConn                then State._muzzleCharConn:Disconnect() end
     if State._muzzleDescConn                then State._muzzleDescConn:Disconnect() end
@@ -12544,6 +12608,7 @@ local function Cleanup()
 
     State.equipAnywhere          = false
     State.triggerbotShooting     = false
+    globals.NoFallDamage         = false
     State.AimbotActive           = false
     if Ctx.Combat.applyAllFireModes then
         pcall(Ctx.Combat.applyAllFireModes, false)
@@ -12571,6 +12636,7 @@ local function Cleanup()
     if Ctx.Combat.restoreEquipAnywhere then pcall(Ctx.Combat.restoreEquipAnywhere) end
     Ctx.Misc.setNoFootsteps(false)
     Ctx.Misc.applyNoSprintPenalty(false)
+    if Ctx.Misc.applyNoFallDamage then pcall(Ctx.Misc.applyNoFallDamage, false) end
     if Ctx.Misc.applyAntiAFK then pcall(Ctx.Misc.applyAntiAFK, false) end
     if Ctx.Perks and Ctx.Perks.cleanup then pcall(Ctx.Perks.cleanup) end
     if Ctx.Melee and Ctx.Melee.cleanup then pcall(Ctx.Melee.cleanup) end

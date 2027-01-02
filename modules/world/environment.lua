@@ -470,10 +470,10 @@ return function(Ctx)
         end
     end
 
-    -- Re-assert on both scheduler phases: whichever one AR2's controller
-    -- writes in, one of ours runs after it and before the frame renders.
-    State.Connections.lightingConn  = RunService.RenderStepped:Connect(tickLighting)
-    State.Connections.lightingConn2 = RunService.Heartbeat:Connect(tickLighting)
+    -- Re-assert lighting once per frame. RenderStepped runs after AR2's
+    -- controller writes and before the frame renders, so one phase is enough;
+    -- the old duplicate Heartbeat connection re-ran the same work every frame.
+    State.Connections.lightingConn = RunService.RenderStepped:Connect(tickLighting)
 
     local function getLightingModeValues()
         local values  = { "Main Menu" }

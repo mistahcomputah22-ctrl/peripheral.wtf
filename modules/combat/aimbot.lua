@@ -22,7 +22,9 @@ return function(Ctx)
     local Combat           = Ctx.Combat
 
     local _resolveTargetRP = RaycastParams.new()
-    _resolveTargetRP.FilterType = Enum.RaycastFilterType.Exclude
+    local _rf              = Enum.RaycastFilterType
+    -- Exclude is the newer API name; Blacklist exists on every client version.
+    _resolveTargetRP.FilterType = _rf.Blacklist or _rf.Exclude
 
     local _resolveFilter = { false, false }
     local ABS_GRAV = mabs(Constants.projectile_grav)

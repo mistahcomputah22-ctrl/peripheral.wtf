@@ -44,7 +44,7 @@ return function(Ctx)
 
     local function getFramework()
         local ok, Framework = pcall(function()
-            return require(game:GetService("ReplicatedFirst").Framework)
+            return require(Services.ReplicatedFirst.Framework)
         end)
         if not ok or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
             return nil

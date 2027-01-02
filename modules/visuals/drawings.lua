@@ -92,7 +92,7 @@ return function(Ctx)
     end
 
     local function bulletTracer(origin, position, transparency, color, lifetime)
-        local terrain = workspace.Terrain
+        local terrain = Services.Workspace:FindFirstChildOfClass("Terrain")
         local a0 = Instance.new("Attachment")
         local a1 = Instance.new("Attachment")
         a0.Position = origin
@@ -127,7 +127,9 @@ return function(Ctx)
 
     -- Only touch a Drawing property when its value actually changed, so a
     -- static crosshair costs zero property writes per frame.
-    local propCache = {}
+    -- Weak keys: destroyed Drawing objects can be GC'd instead of being pinned
+-- forever by the cache (each Drawing held a strong reference otherwise).
+local propCache = setmetatable({}, { __mode = "k" })
     local function setProp(obj, prop, value)
         local c = propCache[obj]
         if not c then

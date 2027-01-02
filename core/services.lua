@@ -1,6 +1,3 @@
---!optimize 2
---!nocheck
-
 return function(Ctx)
     local Players           = game:GetService("Players")
     local RunService        = game:GetService("RunService")
@@ -9,6 +6,8 @@ return function(Ctx)
     local Lighting          = game:GetService("Lighting")
     local Workspace         = game:GetService("Workspace")
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local ReplicatedFirst   = game:GetService("ReplicatedFirst")
+    local VirtualUser       = game:GetService("VirtualUser")
     local LocalPlayer       = Players.LocalPlayer
 
     -- Mirror of Services.Camera, kept in sync by the handler below; the ESP
@@ -23,6 +22,8 @@ return function(Ctx)
         Lighting          = Lighting,
         Workspace         = Workspace,
         ReplicatedStorage = ReplicatedStorage,
+        ReplicatedFirst   = ReplicatedFirst,
+        VirtualUser       = VirtualUser,
         LocalPlayer       = LocalPlayer,
         Camera            = Workspace.CurrentCamera,
     }
@@ -40,15 +41,21 @@ return function(Ctx)
         huge   = math.huge,
         V2     = V2,
         V3     = V3,
+        CFrame = CFrame,
         RGB    = Color3.fromRGB,
         mfloor = math.floor,
         mabs   = math.abs,
         msqrt  = math.sqrt,
     }
 
-    local Configs = ReplicatedStorage:WaitForChild("Client"):WaitForChild("Configs")
+    -- FindFirstChild instead of WaitForChild: a missing Client/Configs path
+    -- (executor cache, stripped place, etc.) must not yield forever and block
+    -- the whole loader. resolveModule treats a nil Configs as "no data".
+    local ClientFolder = ReplicatedStorage:FindFirstChild("Client")
+    local Configs      = ClientFolder and ClientFolder:FindFirstChild("Configs")
 
     local function resolveModule(name: string): any
+        if not Configs then return nil end
         local mod = Configs:FindFirstChild(name)
         if not mod then return nil end
         local ok, data = pcall(require, mod)

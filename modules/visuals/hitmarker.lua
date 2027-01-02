@@ -224,7 +224,7 @@ local hitSound = Instance.new("Sound")
     -- never moderated. Plays at 100% volume.
     hitSound.SoundId = "rbxasset://sounds/bip.wav"
     hitSound.Volume  = 1
-    hitSound.Parent  = workspace
+    hitSound.Parent  = Services.Workspace
 
     local function playHitSound()
         if not hitSound then return end
@@ -297,12 +297,12 @@ local hitSound = Instance.new("Sound")
         -- Try the direct library path first (works in AR2), then fall back to
         -- the Framework require path used by other modules.
         local ok, Bullets = pcall(function()
-            return require(game:GetService("ReplicatedStorage").Client.Libraries.Bullets)
+            return require(Services.ReplicatedStorage.Client.Libraries.Bullets)
         end)
         if ok and type(Bullets) == "table" then return Bullets end
 
         local ok2, Framework = pcall(function()
-            return require(game:GetService("ReplicatedFirst").Framework)
+            return require(Services.ReplicatedFirst.Framework)
         end)
         if not ok2 or type(Framework) ~= "table" or type(Framework.require) ~= "function" then
             return nil
@@ -437,7 +437,7 @@ local hitSound = Instance.new("Sound")
     local function connectBulletDamage()
         if bulletDamageHooked then return end
         local ok, network = pcall(function()
-            return require(game:GetService("ReplicatedStorage").Client.Libraries.Network)
+            return require(Services.ReplicatedStorage.Client.Libraries.Network)
         end)
         if not ok or type(network) ~= "table" then return end
 

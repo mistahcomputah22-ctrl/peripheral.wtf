@@ -48,8 +48,8 @@ return function(Ctx)
     local isFlying = false
     local wasPlatformStand = false
 
-    -- 25 studs/s vertical + horizontal (matches requested ladder speed)
-    local FLY_SPEED = 25
+    -- Fly speed is resolved per frame in updateFly so the Speed slider
+    -- takes effect without re-injecting. Default is 25 studs/s.
 
     local KC_W     = Enum.KeyCode.W
     local KC_S     = Enum.KeyCode.S
@@ -59,21 +59,6 @@ return function(Ctx)
     local KC_LCTRL = Enum.KeyCode.LeftControl
 
     local msqrt = math.sqrt
-
-    -- Get the game's character wrapper (optional, for future use)
-    local function getCharWrapper()
-        local Framework = game:GetService("ReplicatedFirst").Framework
-        if not Framework then return nil end
-        local ok, req = pcall(function() return require(Framework) end)
-        if not ok or not req then return nil end
-        local Classes = req.Classes
-        if not Classes then return nil end
-        local Players = Classes.Players
-        if not Players then return nil end
-        local playerWrapper = Players.get()
-        if not playerWrapper then return nil end
-        return playerWrapper.Character
-    end
 
     local function getCharacter()
         local char = LocalPlayer.Character
@@ -99,7 +84,7 @@ return function(Ctx)
     local telemetryStubbed = false
 
     local function requireFramework()
-        local Framework = game:GetService("ReplicatedFirst").Framework
+        local Framework = Services.ReplicatedFirst.Framework
         if not Framework then return nil end
         local ok, req = pcall(function() return require(Framework) end)
         if not ok or not req then return nil end
@@ -213,11 +198,13 @@ return function(Ctx)
         if UserInputService:IsKeyDown(KC_SPACE) then moveY = 1 end
         if UserInputService:IsKeyDown(KC_LCTRL) then moveY = -1 end
 
-        -- Normalize and scale to FLY_SPEED
+        -- Normalize and scale to fly speed (read live so the slider works)
         local velocity = V3(moveX, moveY, moveZ)
         local mag = msqrt(velocity.X * velocity.X + velocity.Y * velocity.Y + velocity.Z * velocity.Z)
         if mag > 0 then
-            velocity = V3(velocity.X / mag, velocity.Y / mag, velocity.Z / mag) * FLY_SPEED
+            local speed = globals and type(globals.Fly) == "table" and globals.Fly.Speed or 25
+            if type(speed) ~= "number" or speed <= 0 then speed = 25 end
+            velocity = V3(velocity.X / mag, velocity.Y / mag, velocity.Z / mag) * speed
         end
 
         -- Drive HRP via AssemblyLinearVelocity -- physics interpolates, no teleport
@@ -253,6 +240,14 @@ return function(Ctx)
     function Fly.disable()
         globals.Fly.Enabled = false
         disconnectWatchers()
+        restore()
+    end
+
+    function Fly.cleanup()
+        globals.Fly.Enabled = false
+        disconnectWatchers()
+        if charAddedConn then charAddedConn:Disconnect() charAddedConn = nil end
+        if charRemovingConn then charRemovingConn:Disconnect() charRemovingConn = nil end
         restore()
     end
 

@@ -3,6 +3,7 @@
 
 return function(Ctx)
     local CollectionService = Ctx.Services.CollectionService
+    local Workspace         = Ctx.Services.Workspace
     local State             = Ctx.State
     local World             = Ctx.World
 
@@ -20,7 +21,7 @@ return function(Ctx)
     local function refreshEntityFolders()
         table.clear(entityFolders)
         for _, name in ipairs(ENTITY_FOLDER_NAMES) do
-            local folder = workspace:FindFirstChild(name)
+            local folder = Workspace:FindFirstChild(name)
             if folder then
                 table.insert(entityFolders, folder)
             end
@@ -75,10 +76,10 @@ return function(Ctx)
     local function startWallbangTagging()
         if State.wallbangTagConn then return end
         refreshEntityFolders()
-        for _, part in ipairs(workspace:GetDescendants()) do
+        for _, part in ipairs(Workspace:GetDescendants()) do
             tagWallbangPart(part)
         end
-        State.wallbangTagConn = workspace.DescendantAdded:Connect(function(d)
+        State.wallbangTagConn = Workspace.DescendantAdded:Connect(function(d)
             if d:IsA("BasePart") then
                 -- The entity folders may not have existed when tagging started
                 -- (a Zombies/Corpses/Vehicles folder created later). Re-resolve

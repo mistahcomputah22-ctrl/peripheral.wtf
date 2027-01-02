@@ -33,7 +33,9 @@ return function(Ctx)
     local MagicBullet = globals.MagicBullet
 
     local originRP = RaycastParams.new()
-    originRP.FilterType = Enum.RaycastFilterType.Exclude
+    local _rf      = Enum.RaycastFilterType
+    -- Exclude is the newer API name; Blacklist exists on every client version.
+    originRP.FilterType = _rf.Blacklist or _rf.Exclude
     local _originFilter = {}
     local ORIGIN_RADII  = { 3, 6 }
     local ORIGIN_STEPS  = 8
@@ -174,8 +176,12 @@ return function(Ctx)
             if found then newOrigin = shifted end
         end
 
-        finalPos = finalPos + (finalPos - newOrigin).Unit * MagicBullet.forwardNudge
-        return newOrigin, (finalPos - newOrigin).Unit
+        local deltaVec = finalPos - newOrigin
+        if deltaVec.Magnitude > 0.0001 then
+            finalPos = finalPos + deltaVec.Unit * MagicBullet.forwardNudge
+        end
+        -- newOrigin == finalPos yields a zero vector; Unit on it would throw.
+        return newOrigin, deltaVec.Magnitude > 0.0001 and deltaVec.Unit or V3(0, 0, 1)
     end
 
     local silentRP = RaycastParams.new()
@@ -322,7 +328,7 @@ return function(Ctx)
         for _ = 1, 8 do
             local tt = t + delay
             local h = 0.5 * tt * tt
-            local drop = useDrop and (0.5 * gravAbs * t * t) or 0
+            local drop = useDrop and (0.5 * gravAbs * tt * tt) or 0
             local mx = px + vx * tt + ax * h - ox
             local my = py + vy * tt + ay * h + drop - oy
             local mz = pz + vz * tt + az * h - oz
@@ -334,7 +340,7 @@ return function(Ctx)
 
         local tt = t + delay
         local h = 0.5 * tt * tt
-        local drop = useDrop and (0.5 * gravAbs * t * t) or 0
+        local drop = useDrop and (0.5 * gravAbs * tt * tt) or 0
         return V3(
             px + vx * tt + ax * h,
             py + vy * tt + ay * h + drop,
@@ -343,7 +349,8 @@ return function(Ctx)
     end
 
     local surfaceRP = RaycastParams.new()
-    surfaceRP.FilterType = Enum.RaycastFilterType.Exclude
+    -- Exclude is the newer API name; Blacklist exists on every client version.
+    surfaceRP.FilterType = _rf.Blacklist or _rf.Exclude
     local _surfaceFilter = {}
     local _surfaceCands = {}
 

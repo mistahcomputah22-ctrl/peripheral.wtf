@@ -9,6 +9,7 @@ return function(Ctx)
     local State       = Ctx.State
     local globals     = Ctx.globals
     local ESP         = Ctx.ESP
+    local V3          = Ctx.Math.V3
 
     local function IsTeammate(player)
         return LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team
@@ -26,9 +27,16 @@ return function(Ctx)
 
     local _wallbangFilterList = { false, false }
     -- Reused instead of allocating a fresh { inst } per penetration layer.
-    -- Assigning FilterDescendantsInstances snapshots the array, so the same
-    -- table can be rewritten and reassigned on every use.
+    -- Assigning the filter list snapshots the array, so the same table can be
+    -- rewritten and reassigned on every use.
     local _wallbangExitList = {}
+
+    -- RaycastParams.FilterDescendantsInstances was renamed ExcludeInstances on
+    -- newer clients; try both names so the filter applies under either API.
+    local function applyFilter(rp, list)
+        local ok = pcall(function() rp.FilterDescendantsInstances = list end)
+        if not ok then pcall(function() rp.ExcludeInstances = list end) end
+    end
 
     -- A wallbang resolve typically spends two raycasts per penetrated layer.
     -- IsVisible charges this flat cost against the frame's raycast budget so
@@ -39,7 +47,8 @@ return function(Ctx)
         local depth     = State.wallbangDepth
         local direction = targetPos - origin
         local remaining = direction.Magnitude
-        local deflect   = direction.Unit
+        -- origin == targetPos gives a zero vector; Unit on it would throw.
+        local deflect   = remaining > 0.0001 and direction.Unit or V3(0, 0, 1)
         local rayOrigin = origin
         local layers    = 0
 
@@ -48,10 +57,10 @@ return function(Ctx)
         for i = 3, #_wallbangFilterList do _wallbangFilterList[i] = nil end
 
         local rp = _wallbangPenetrateRP
-        rp.FilterDescendantsInstances = _wallbangFilterList
+        applyFilter(rp, _wallbangFilterList)
 
         while remaining > 0.5 and depth > 0 and layers < 16 do
-            local result = workspace:Raycast(rayOrigin, deflect * math.min(remaining, 2000), rp)
+            local result = Workspace:Raycast(rayOrigin, deflect * math.min(remaining, 2000), rp)
             if not result then
                 return true, rayOrigin + deflect * remaining, depth, deflect
             end
@@ -61,8 +70,8 @@ return function(Ctx)
 
             _wallbangExitList[1] = inst
             _wallbangExitList[2] = nil
-            _wallbangExitRp.FilterDescendantsInstances = _wallbangExitList
-            local backHit = workspace:Raycast(result.Position + deflect * 0.05, deflect * inst.Size.Magnitude, _wallbangExitRp)
+            applyFilter(_wallbangExitRp, _wallbangExitList)
+            local backHit = Workspace:Raycast(result.Position + deflect * 0.05, deflect * inst.Size.Magnitude, _wallbangExitRp)
             local thickness = backHit
                 and (backHit.Position - result.Position).Magnitude
                 or  inst.Size:Dot(normal:Abs())
@@ -136,10 +145,11 @@ return function(Ctx)
             local canHit, _, remainingDepth, _ = resolveThroughWall(camPos, pos, character)
             visible = canHit and remainingDepth > 0
         else
-            -- Use ExcludeInstances (newer, faster spatial query filter) instead of blacklist
+            -- RaycastParams filter list (FilterDescendantsInstances / ExcludeInstances
+            -- depending on client API version); blacklist-style entity filter.
             State.IgnoreList[1] = LocalPlayer.Character
             State.IgnoreList[2] = character
-            State.RayParams.ExcludeInstances = State.IgnoreList
+            applyFilter(State.RayParams, State.IgnoreList)
 
             local result = Workspace:Raycast(camPos, pos - camPos, State.RayParams)
             visible = result == nil

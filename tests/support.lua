@@ -22,6 +22,7 @@ local MODULE_PATHS = {
     "modules/esp/player_esp.lua",
     "modules/combat/prediction.lua",
     "modules/combat/silent_aim.lua",
+    "modules/combat/melee.lua",
     "modules/combat/weapon_mods.lua",
     "modules/combat/no_recoil.lua",
     "modules/combat/aimbot.lua",

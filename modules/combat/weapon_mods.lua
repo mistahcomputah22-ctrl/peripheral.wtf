@@ -54,7 +54,13 @@ return function(Ctx)
     -- Installed on every equip, so the game's own R keybind reloads while
     -- seated too — not just our R handler below.
     local function stripReloadSitting(item)
-        while type(item) == "table" do
+        -- Guard against cyclic __item chains (A -> B -> A or self-references)
+        -- which would otherwise loop forever and hang the executor.
+        local seen, steps = {}, 0
+        while type(item) == "table" and steps < 32 do
+            if seen[item] then break end
+            seen[item] = true
+            steps += 1
             if not item.__psReloadStripped then
                 local orig = item.OnReload
                 if type(orig) == "function" then
@@ -125,7 +131,11 @@ return function(Ctx)
                 if okRaw and rawItem then stripReloadSitting(rawItem) end
                 local inner = getEquippedInner()
                 if inner and inner.Name and type(getWeaponPhysics) == "function" then
-                    State.bulletSpeed, Constants.projectile_grav = getWeaponPhysics(inner.Name)
+                    -- NOTE: only bulletSpeed is stored on State. The gravity
+                    -- constant (Constants.projectile_grav) is read-only and
+                    -- consumed by aimbot/silent_aim, so per-weapon gravity
+                    -- must never overwrite it.
+                    State.bulletSpeed = getWeaponPhysics(inner.Name)
                 end
                 if State.allFireModesPending then
                     if type(applyAllFireModes) == "function" then
@@ -527,7 +537,7 @@ return function(Ctx)
         end
         if not enabled then return end
 
-        local UIS = game:GetService("UserInputService")
+        local UIS = Services.UserInputService
         local conns = {}
         State.Connections.vehicleCombat = conns
 

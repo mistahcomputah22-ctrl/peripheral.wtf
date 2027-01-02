@@ -40,6 +40,13 @@ return function(Ctx)
         and setrenderproperty
         or function(obj, prop, value) obj[prop] = value end
 
+    -- cloneref is executor-specific; fall back to the instance itself when it
+    -- is missing so ESP setup never throws on executors without it.
+    local function safeRef(inst)
+        if type(cloneref) == "function" then return cloneref(inst) end
+        return inst
+    end
+
     local BLACK     = RGB(0, 0, 0)
     local TEXT_GREY = RGB(215, 215, 215)
 
@@ -303,14 +310,14 @@ return function(Ctx)
             local charFolder = Workspace:FindFirstChild("Characters")
             if charFolder then
                 local byName = charFolder:FindFirstChild(playerRef.Name)
-                if byName and byName:IsA("Model") then return cloneref(byName) end
+                if byName and byName:IsA("Model") then return safeRef(byName) end
                 for _, model in ipairs(charFolder:GetChildren()) do
                     if model:IsA("Model") and Players:GetPlayerFromCharacter(model) == playerRef then
-                        return cloneref(model)
+                        return safeRef(model)
                     end
                 end
             end
-            return playerRef.Character and cloneref(playerRef.Character) or nil
+            return playerRef.Character and safeRef(playerRef.Character) or nil
         end
 
         local function handleCharacter(character)
@@ -624,7 +631,8 @@ return function(Ctx)
         local vpXHalf = vpX * 0.5
         local vpYHalf = vpY * 0.5
         local fovRad  = math.rad(Camera.FieldOfView)
-        local tanHf   = math.tan(fovRad * 0.5)
+        local tanHf   = mmax(math.tan(fovRad * 0.5), 0.0001)
+        -- FieldOfView of 0 makes tanHf == 0, which divides by zero below.
         local invTan  = 1 / tanHf
         local scaleX  = vpXHalf / (tanHf * (vpX / mmax(vpY, 1)))
         local scaleY  = vpYHalf * invTan
