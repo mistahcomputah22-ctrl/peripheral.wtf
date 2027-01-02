@@ -140,17 +140,17 @@ return function(Ctx)
         end
     end
 
-    -- Offsets only depend on size/gap, so rebuild them when those change.
-    local crossGeo = { s = nil, g = nil, ax = {}, ay = {}, bx = {}, by = {} }
-    local function updateCrossGeo(s, g)
+    -- Offsets depend on gap and length, rebuilt when either changes.
+    local crossGeo = { g = nil, l = nil, ax = {}, ay = {}, bx = {}, by = {} }
+    local function updateCrossGeo(g, length)
         local c = crossGeo
-        if c.s == s and c.g == g then return end
-        c.s, c.g = s, g
+        if c.g == g and c.l == length then return end
+        c.g, c.l = g, length
         local ax, ay, bx, by = c.ax, c.ay, c.bx, c.by
-        ax[1], ay[1], bx[1], by[1] = -s - g, 0, -g, 0
-        ax[2], ay[2], bx[2], by[2] =  g, 0,  s + g, 0
-        ax[3], ay[3], bx[3], by[3] =  0, -s - g, 0, -g
-        ax[4], ay[4], bx[4], by[4] =  0, g, 0, s + g
+        ax[1], ay[1], bx[1], by[1] = -(length + g), 0, -g, 0
+        ax[2], ay[2], bx[2], by[2] =  g, 0,  length + g, 0
+        ax[3], ay[3], bx[3], by[3] =  0, -(length + g), 0, -g
+        ax[4], ay[4], bx[4], by[4] =  0, g, 0, length + g
     end
 
     -- Reuse endpoint Vector2s while the crosshair is stationary instead of
@@ -223,6 +223,7 @@ return function(Ctx)
 
         local s     = cfg.Size
         local g     = cfg.Gap
+        local length = cfg.Length or cfg.Size
         local col   = cfg.Color
         local ocol  = cfg.OutlineColor
         local thick = cfg.Thickness
@@ -235,7 +236,7 @@ return function(Ctx)
             cosA, sinA = math.cos(a), math.sin(a)
         end
 
-        updateCrossGeo(s, g)
+        updateCrossGeo(g, length)
 
         if style == "Cross" or style == "TCross" then
             local pairsToDraw = style == "TCross" and 3 or 4

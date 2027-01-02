@@ -186,9 +186,12 @@ return function(Ctx)
                     local position = args[5]
                     local rayDirection = args[4]
                     if typeof(position) == "Vector3" then
-                        -- Place RayOrigin behind the hit position so the server
-                        -- registers the hit as coming from the target's back.
-                        local dist = 8
+                        -- Rework: rewrite RayOrigin behind the hit position so
+                        -- the server registers the hit as coming from the
+                        -- target's back. Distance is configurable via
+                        -- globals.MeleeBackshotDist (default 8 studs).
+                        local dist = type(globals.MeleeBackshotDist) == "number"
+                            and globals.MeleeBackshotDist or 8
                         if typeof(rayDirection) == "Vector3" and rayDirection.Magnitude > 0 then
                             args[3] = position - rayDirection.Unit * dist
                         end
@@ -329,12 +332,10 @@ return function(Ctx)
         if range then globals.ZombieFarm.Range = range end
         if interval then globals.ZombieFarm.Interval = interval end
         globals.ZombieFarm.Enabled = enabled and true or false
-        if enabled then
-            nextSwingAt = 0
-            startFarm()
-        else
-            stopFarm()
-        end
+        -- Auto-swing removed: melee aura no longer swings automatically.
+        -- Swings are manual only; this toggle keeps the flag synced for UI
+        -- consistency but does not drive the Begin/End pulse.
+        stopFarm()
     end
 
     function Melee.cleanup()

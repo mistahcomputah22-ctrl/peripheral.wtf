@@ -3342,6 +3342,7 @@ return function(Ctx)
             Enabled        = true,
             Style          = "Cross",
             Size           = 8,
+            Length         = 8,
             Thickness      = 1.5,
             Gap            = 4,
             Color          = RGB(170, 85, 255),
@@ -4198,6 +4199,37 @@ return function(Ctx)
 
     local hiddenDoors = {}
 
+    -- Continuous removal watcher: listens for new models added to Workspace and
+    -- hides them if they match the removal keywords. Keeps trees/foliage gone
+    -- even when they spawn in after the initial scan.
+    local removalWatcherConn = nil
+    local treesEnabled = false
+    local foliageEnabled = false
+    local function startRemovalWatcher()
+        if removalWatcherConn then return end
+        removalWatcherConn = Workspace.DescendantAdded:Connect(function(desc)
+            if not treesEnabled and not foliageEnabled then return end
+            if not desc:IsA("Model") then return end
+            local name = desc.Name:lower()
+            if treesEnabled and name:find("tree") then
+                State.hiddenTrees[desc] = true
+                setModelTransparency(desc, 1)
+            elseif foliageEnabled and (name:find("bush") or name:find("shrub")
+                or name:find("foliage") or name:find("plant") or name:find("fern")
+                or name:find("leaves") or name:find("grass")) then
+                State.hiddenFoliage[desc] = true
+                setModelTransparency(desc, 1)
+            end
+        end)
+    end
+
+    local function stopRemovalWatcher()
+        if removalWatcherConn then
+            removalWatcherConn:Disconnect()
+            removalWatcherConn = nil
+        end
+    end
+
     local function toggleRemoveDoors(enabled)
         if enabled then
             local elements = Workspace:FindFirstChild("Map")
@@ -4229,10 +4261,22 @@ return function(Ctx)
 
     local function toggleRemoveTrees(enabled)
         toggleHideModels(enabled, { "tree" }, "hiddenTrees")
+        treesEnabled = enabled
+        if enabled then
+            startRemovalWatcher()
+        elseif not foliageEnabled then
+            stopRemovalWatcher()
+        end
     end
 
     local function toggleRemoveFoliage(enabled)
         toggleHideModels(enabled, { "bush", "shrub", "foliage", "plant", "fern", "leaves", "grass" }, "hiddenFoliage")
+        foliageEnabled = enabled
+        if enabled then
+            startRemovalWatcher()
+        elseif not treesEnabled then
+            stopRemovalWatcher()
+        end
     end
 
     local function restoreLighting()
@@ -4358,7 +4402,10 @@ return function(Ctx)
         local l = globals.Lighting
         if not l then return end
         if globals.SkyboxEnabled or l.FullBright or l.NoFog or l.Ambient or l.CustomTime then
-            enforceActiveLighting()
+            -- Re-assert every lighting property every frame so AR2's lighting
+            -- controller can't overwrite them mid-frame. Runs on both
+            -- RenderStepped and Heartbeat so we always win.
+            applyLighting()
         end
     end
 
@@ -4722,17 +4769,17 @@ return function(Ctx)
         end
     end
 
-    -- Offsets only depend on size/gap, so rebuild them when those change.
-    local crossGeo = { s = nil, g = nil, ax = {}, ay = {}, bx = {}, by = {} }
-    local function updateCrossGeo(s, g)
+    -- Offsets depend on gap and length, rebuilt when either changes.
+    local crossGeo = { g = nil, l = nil, ax = {}, ay = {}, bx = {}, by = {} }
+    local function updateCrossGeo(g, length)
         local c = crossGeo
-        if c.s == s and c.g == g then return end
-        c.s, c.g = s, g
+        if c.g == g and c.l == length then return end
+        c.g, c.l = g, length
         local ax, ay, bx, by = c.ax, c.ay, c.bx, c.by
-        ax[1], ay[1], bx[1], by[1] = -s - g, 0, -g, 0
-        ax[2], ay[2], bx[2], by[2] =  g, 0,  s + g, 0
-        ax[3], ay[3], bx[3], by[3] =  0, -s - g, 0, -g
-        ax[4], ay[4], bx[4], by[4] =  0, g, 0, s + g
+        ax[1], ay[1], bx[1], by[1] = -(length + g), 0, -g, 0
+        ax[2], ay[2], bx[2], by[2] =  g, 0,  length + g, 0
+        ax[3], ay[3], bx[3], by[3] =  0, -(length + g), 0, -g
+        ax[4], ay[4], bx[4], by[4] =  0, g, 0, length + g
     end
 
     -- Reuse endpoint Vector2s while the crosshair is stationary instead of
@@ -4805,6 +4852,7 @@ return function(Ctx)
 
         local s     = cfg.Size
         local g     = cfg.Gap
+        local length = cfg.Length or cfg.Size
         local col   = cfg.Color
         local ocol  = cfg.OutlineColor
         local thick = cfg.Thickness
@@ -4817,7 +4865,7 @@ return function(Ctx)
             cosA, sinA = math.cos(a), math.sin(a)
         end
 
-        updateCrossGeo(s, g)
+        updateCrossGeo(g, length)
 
         if style == "Cross" or style == "TCross" then
             local pairsToDraw = style == "TCross" and 3 or 4
@@ -5172,7 +5220,10 @@ local function renderShotLog()
     logHidden = false
 
     local now = os.clock()
-    local y = getChatBottomY()
+    -- Anchor the shot log below the crosshair (center of screen).
+    local Camera = Services.Camera
+    local vp = Camera and Camera.ViewportSize
+    local y = (vp and vp.Y / 2 + 40) or 400
 
     -- expire old entries
     local i = 1
@@ -5225,15 +5276,15 @@ local function renderShotLog()
 end
 
 local hitSound = Instance.new("Sound")
-    -- rbxasset built-in: loads instantly, can't be moderated (the old
-    -- rbxassetid://4764109000 asset is dead and played nothing).
-    hitSound.SoundId = "rbxasset://sounds/electronicpingshort.wav"
-    hitSound.Volume  = State.hitSoundVolume
+    -- Classic built-in hitmarker sound (the "old" sound), loaded instantly and
+    -- never moderated. Plays at 100% volume.
+    hitSound.SoundId = "rbxasset://sounds/bip.wav"
+    hitSound.Volume  = 1
     hitSound.Parent  = workspace
 
     local function playHitSound()
         if not hitSound then return end
-        hitSound.Volume = State.hitSoundVolume
+        hitSound.Volume = 1
         hitSound.PlaybackSpeed = 1.15 + math.random() * 0.15
         hitSound:Play()
     end
@@ -5322,57 +5373,73 @@ local hitSound = Instance.new("Sound")
     local function connectLocalHit()
         if localHitConn then return end
         local Bullets = getBulletsModule()
-        if not Bullets or not Bullets.LocalHit then return end
+        if not Bullets then return end
 
-        -- LocalHit is a custom signal; enable it so hits aren't dropped.
+        -- Approach 1: Bullets.LocalHit custom signal (AR2's native hit feed).
         local LH = Bullets.LocalHit
-        if type(LH.Enable) == "function" then
-            pcall(function() LH:Enable() end)
-        end
+        if type(LH) == "table" or type(LH) == "function" then
+            local function onLocalHit(hitPart, weaponConfig, damageArg, position)
+                if not hitmarkerActive or not globals.Hitmarker.Enabled then return end
+                if not hitPart or not hitPart.Parent then return end
 
-        local function onLocalHit(hitPart, weaponConfig, damageArg, position)
-            if not hitmarkerActive or not globals.Hitmarker.Enabled then return end
-            if not hitPart or not hitPart.Parent then return end
+                local charModel = hitPart:FindFirstAncestorOfClass("Model")
+                if not charModel then return end
 
-            -- Check if the hit part belongs to a character model
-            local charModel = hitPart:FindFirstAncestorOfClass("Model")
-            if not charModel then return end
+                local lpChar = LocalPlayer.Character
+                if charModel == lpChar then return end
 
-            -- Skip if it's the local player's own character
-            local lpChar = LocalPlayer.Character
-            if charModel == lpChar then return end
+                local username = Players:GetPlayerFromCharacter(charModel)
+                username = username and username.Name or charModel.Name
+                local partName = hitPart.Name
 
-            -- Build shot log entry. Humanoid is not required -- AR2 health never
-            -- syncs client-side anyway, so we can't do real kill detection.
-            local username = Players:GetPlayerFromCharacter(charModel)
-            username = username and username.Name or charModel.Name
-            local partName = hitPart.Name
+                local damage = 0
+                if type(damageArg) == "number" then
+                    damage = damageArg
+                elseif type(damageArg) == "table" and type(damageArg.Damage) == "number" then
+                    damage = damageArg.Damage
+                end
 
-            local damage = 0
-            if type(damageArg) == "number" then
-                damage = damageArg
-            elseif type(damageArg) == "table" and type(damageArg.Damage) == "number" then
-                damage = damageArg.Damage
+                local distance = 0
+                local lpHrp = lpChar and lpChar:FindFirstChild("HumanoidRootPart")
+                if lpHrp and position then
+                    distance = (lpHrp.Position - position).Magnitude
+                end
+
+                addShotLog(username, partName, damage, distance, false)
+                fireHitmarker(false)
             end
 
-            local distance = 0
-            local lpHrp = lpChar and lpChar:FindFirstChild("HumanoidRootPart")
-            if lpHrp and position then
-                distance = (lpHrp.Position - position).Magnitude
+            if type(LH.Enable) == "function" then
+                pcall(function() LH:Enable() end)
             end
-
-            addShotLog(username, partName, damage, distance, false)
-
-            -- Fire hitmarker (kill detection not available - victim health
-            -- never syncs client-side, so always use normal color)
-            fireHitmarker(false)
-        end
-
-        local okConn = pcall(function()
-            localHitConn = LH:Connect(onLocalHit)
-        end)
-        if not okConn or not localHitConn then
+            local okConn = pcall(function()
+                if type(LH.Connect) == "function" then
+                    localHitConn = LH:Connect(onLocalHit)
+                end
+            end)
+            if localHitConn then
+                return
+            end
             localHitConn = nil
+        end
+
+        -- Approach 2: Hook Bullets.Fire to register unconfirmed shots in the
+        -- log so the "shot invalidated" logic works even when Bullets.LocalHit
+        -- is unavailable. Does NOT fire hitmarker visuals here -- those only
+        -- fire on actual hit confirmation (LocalHit or Bullet Damage).
+        local origFire = Bullets.Fire
+        if type(origFire) == "function" and not rawget(State, "_hmFireHook") then
+            State._hmFireHook = true
+            Bullets.Fire = function(self, playerController, weaponInstance, weaponData, origin, direction, shotId)
+                local results = table.pack(origFire(self, playerController, weaponInstance, weaponData, origin, direction, shotId))
+                if globals.Hitmarker.Enabled or globals.ShotLogEnabled then
+                    local lpChar = LocalPlayer.Character
+                    local lpHrp = lpChar and lpChar:FindFirstChild("HumanoidRootPart")
+                    local dist = lpHrp and (lpHrp.Position - origin).Magnitude or 0
+                    addShotLog("target", "?", 0, dist, false)
+                end
+                return table.unpack(results, 1, results.n)
+            end
         end
     end
 
@@ -5429,15 +5496,36 @@ local hitSound = Instance.new("Sound")
             return require(game:GetService("ReplicatedStorage").Client.Libraries.Network)
         end)
         if not ok or type(network) ~= "table" then return end
-        local okAdd, result = pcall(function()
-            return network:Add("Bullet Damage", function(a1, a2, a3, a4)
+
+        local function tryBind(methodName, ...)
+            local fn = network[methodName]
+            if type(fn) ~= "function" then return nil end
+            local ok, result = pcall(fn, network, ...)
+            if ok then return result end
+            return nil
+        end
+
+        -- Try multiple network API patterns for subscribing to hit confirmation.
+        local conn = tryBind("Add", "Bullet Damage", function(a1, a2, a3, a4)
+            if not hitmarkerActive then return end
+            confirmNewestShot(type(a3) == "number" and a3 or nil)
+        end)
+        if not conn then
+            conn = tryBind("Connect", "Bullet Damage", function(a1, a2, a3, a4)
                 if not hitmarkerActive then return end
                 confirmNewestShot(type(a3) == "number" and a3 or nil)
             end)
-        end)
-        if okAdd then
+        end
+        if not conn then
+            conn = tryBind("on", "Bullet Damage", function(a1, a2, a3, a4)
+                if not hitmarkerActive then return end
+                confirmNewestShot(type(a3) == "number" and a3 or nil)
+            end)
+        end
+
+        if conn then
             bulletDamageHooked = true
-            bulletDamageConn = result
+            bulletDamageConn = conn
         end
     end
     connectBulletDamage()
@@ -5812,6 +5900,7 @@ return function(Ctx)
     end
 
     local lastInfJumpAt = 0
+    local lastJumpVelY = 0
     if State.Connections.infJumpConn then State.Connections.infJumpConn:Disconnect() end
     State.Connections.infJumpConn = UserInputService.InputBegan:Connect(function(input, processed)
         if processed then return end
@@ -5821,16 +5910,21 @@ return function(Ctx)
 
         local char = getPlayerChar()
         if not char then return end
-        local hum = char.Humanoid
-        if not hum or not char.Health or char.Health.Get == nil then return end
-        if char.Health:Get() <= 0 or char.Sitting then return end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 or char.Sitting then return end
 
-        -- Only mid-air: real ground jumps stay native, so vault/climb and
-        -- the game's own debounce behave normally.
-        if hum:GetState() ~= Enum.HumanoidStateType.Freefall then return end
+        -- Work like a normal jump: allowed from ground or air. Also allows
+        -- jumping at the apex (top) of a jump when vertical velocity is ~0.
+        local state = hum:GetState()
+        local isGrounded = state == Enum.HumanoidStateType.Running
+            or state == Enum.HumanoidStateType.RunningNoPhysics
+            or state == Enum.HumanoidStateType.Landed
+        local atApex = not isGrounded and math.abs(hum.AssemblyLinearVelocity.Y) < 2
+        if not (isGrounded or atApex or state == Enum.HumanoidStateType.Freefall) then return end
         if (char.JumpDebounce or 0) > 0 then return end
-        if os.clock() - lastInfJumpAt < 0.2 then return end
+        if os.clock() - lastInfJumpAt < 0.15 then return end
         lastInfJumpAt = os.clock()
+        lastJumpVelY = hum.AssemblyLinearVelocity and hum.AssemblyLinearVelocity.Y or 0
 
         local cfg = getJumpConfig()
         local jumpPower = (cfg and cfg.JumpPower) or hum.JumpPower
@@ -5855,6 +5949,76 @@ return function(Ctx)
         end
         if char.Jumped then pcall(function() char.Jumped:Fire() end) end
     end)
+
+    -- ------------------------------------------------------------------
+    -- No Fall Damage: when the humanoid lands from a freefall, AR2 applies
+    -- fall damage based on fall distance. We detect the Landed/Running state
+    -- change after Freefall and instantly restore health to MaxHealth so the
+    -- damage never sticks. Also hooks Network.Send to drop any fall-damage
+    -- packets the server might send.
+    -- ------------------------------------------------------------------
+    local noFallDamageConn = nil
+    local noFallLastState = nil
+    local noFallWasFalling = false
+    local function applyNoFallDamage(enabled)
+        if noFallDamageConn then
+            noFallDamageConn:Disconnect()
+            noFallDamageConn = nil
+        end
+        noFallLastState = nil
+        noFallWasFalling = false
+        if not enabled then return end
+
+        local char = LocalPlayer.Character
+        local function bindHumanoid(hum)
+            if not hum then return end
+            local c
+            c = hum.StateChanged:Connect(function(old, new)
+                if not globals.NoFallDamage then return end
+                if old == Enum.HumanoidStateType.Freefall
+                    and (new == Enum.HumanoidStateType.Landed
+                        or new == Enum.HumanoidStateType.Running
+                        or new == Enum.HumanoidStateType.RunningNoPhysics)
+                then
+                    -- Fall damage was just applied; heal it back instantly.
+                    pcall(function()
+                        if hum.Health > 0 and hum.Health < hum.MaxHealth then
+                            hum.Health = hum.MaxHealth
+                        end
+                    end)
+                end
+                noFallLastState = new
+            end)
+            noFallWasFalling = (old == Enum.HumanoidStateType.Freefall)
+        end
+
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum then bindHumanoid(hum) end
+        end
+        noFallDamageConn = LocalPlayer.CharacterAdded:Connect(function(newChar)
+            task.defer(function()
+                local hum = newChar and newChar:FindFirstChildOfClass("Humanoid")
+                if hum then bindHumanoid(hum) end
+            end)
+        end)
+
+        -- Also drop fall-damage network packets.
+        local network = Ctx.Network
+        if network and type(network.Send) == "function" then
+            local origSend = network.Send
+            network.Send = function(self, name, ...)
+                local lname = type(name) == "string" and name:lower() or ""
+                if lname:find("fall", 1, true) or lname:find("damage", 1, true) then
+                    if lname:find("fall", 1, true) then
+                        return -- drop fall damage packets entirely
+                    end
+                end
+                return origSend(self, name, ...)
+            end
+        end
+    end
+    State.applyNoFallDamage = applyNoFallDamage
 
     -- ------------------------------------------------------------------
     -- Anti-AFK: answer Roblox's idle prompt so long farm sessions don't
@@ -5901,7 +6065,13 @@ return function(Ctx)
         setInfiniteJump      = function(enabled)
             globals.InfiniteJump = enabled and true or false
         end,
+        applyNoFallDamage    = applyNoFallDamage,
     }
+
+    -- Auto-enable from saved state
+    if globals.NoFallDamage then
+        task.defer(function() applyNoFallDamage(true) end)
+    end
 end
 
 ]=],
@@ -7205,6 +7375,10 @@ return function(Ctx)
         registerDraw(data, "BoxLeft",   "Line")
         registerDraw(data, "BoxRight",  "Line")
         registerDraw(data, "BoxFilled", "Quad")
+        -- Hairline box outlines: explicit 1px so they stay thin on every theme.
+        for _, k in ipairs({ "BoxTop", "BoxBottom", "BoxLeft", "BoxRight" }) do
+            data[k].Thickness = 1
+        end
 
         local corners = {
             registerDraw(data, "CornerTLH", "Line"), registerDraw(data, "CornerTLV", "Line"),
@@ -7212,7 +7386,7 @@ return function(Ctx)
             registerDraw(data, "CornerBLH", "Line"), registerDraw(data, "CornerBLV", "Line"),
             registerDraw(data, "CornerBRH", "Line"), registerDraw(data, "CornerBRV", "Line"),
         }
-        for i = 1, #corners do corners[i].Thickness = 2 end
+        for i = 1, #corners do corners[i].Thickness = 1 end
 
         local hpBG = registerDraw(data, "HPBarBG", "Line")
         hpBG.Thickness = 5; hpBG.Visible = false
@@ -8608,6 +8782,10 @@ return function(Ctx)
                 local mousePos = UserInputService:GetMouseLocation()
                 local sa = globals.SilentAim
 
+                -- Always bypass spread when SilentAim is on: 100% accuracy
+                -- even when no target is in FOV. The spread upvalue is swapped
+                -- to noSpread (returns direction.Unit) before the fire call and
+                -- restored immediately after, so every shot fires dead-center.
                 local part, model, player = findSilentTarget(
                     camPos, mousePos, sa.FOV * sa.FOV, sa.TargetMaxDist * sa.TargetMaxDist
                 )
@@ -8652,6 +8830,8 @@ return function(Ctx)
                         end
                     end
                 end
+
+                aimed = true
             end
 
             if globals.Tracer.Enabled then
@@ -9482,9 +9662,12 @@ return function(Ctx)
                     local position = args[5]
                     local rayDirection = args[4]
                     if typeof(position) == "Vector3" then
-                        -- Place RayOrigin behind the hit position so the server
-                        -- registers the hit as coming from the target's back.
-                        local dist = 8
+                        -- Rework: rewrite RayOrigin behind the hit position so
+                        -- the server registers the hit as coming from the
+                        -- target's back. Distance is configurable via
+                        -- globals.MeleeBackshotDist (default 8 studs).
+                        local dist = type(globals.MeleeBackshotDist) == "number"
+                            and globals.MeleeBackshotDist or 8
                         if typeof(rayDirection) == "Vector3" and rayDirection.Magnitude > 0 then
                             args[3] = position - rayDirection.Unit * dist
                         end
@@ -9625,12 +9808,10 @@ return function(Ctx)
         if range then globals.ZombieFarm.Range = range end
         if interval then globals.ZombieFarm.Interval = interval end
         globals.ZombieFarm.Enabled = enabled and true or false
-        if enabled then
-            nextSwingAt = 0
-            startFarm()
-        else
-            stopFarm()
-        end
+        -- Auto-swing removed: melee aura no longer swings automatically.
+        -- Swings are manual only; this toggle keeps the flag synced for UI
+        -- consistency but does not drive the Begin/End pulse.
+        stopFarm()
     end
 
     function Melee.cleanup()
@@ -11863,6 +12044,7 @@ return function(Ctx)
         addList(Cross, "CrosshairStyle", "Style", { "Cross", "Circle", "Dot", "TCross" }, globals.Crosshair.Style,
             function(v) globals.Crosshair.Style = v end)
         addSlider(Cross, "CrosshairSize", "Size", 2, 30, globals.Crosshair.Size, function(v) globals.Crosshair.Size = v end)
+        addSlider(Cross, "CrosshairLength", "Length", 2, 30, globals.Crosshair.Length, function(v) globals.Crosshair.Length = v end)
         addSlider(Cross, "CrosshairGap", "Gap", 0, 20, globals.Crosshair.Gap, function(v) globals.Crosshair.Gap = v end)
         addSlider(Cross, "CrosshairThickness", "Thickness", 1, 5, globals.Crosshair.Thickness, function(v) globals.Crosshair.Thickness = v end, 0.25)
 
@@ -11910,6 +12092,7 @@ return function(Ctx)
         end)
         addToggle(MiscBox, "NoFallDamage", "No Fall Damage", globals.NoFallDamage, function(v)
             globals.NoFallDamage = v and true or false
+            if Misc.applyNoFallDamage then Misc.applyNoFallDamage(v) end
         end)
         addToggle(MiscBox, "AntiAFK", "Anti-AFK", globals.AntiAFK, function(v)
             if Misc.applyAntiAFK then Misc.applyAntiAFK(v) end

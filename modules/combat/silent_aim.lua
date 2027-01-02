@@ -535,6 +535,10 @@ return function(Ctx)
                 local mousePos = UserInputService:GetMouseLocation()
                 local sa = globals.SilentAim
 
+                -- Always bypass spread when SilentAim is on: 100% accuracy
+                -- even when no target is in FOV. The spread upvalue is swapped
+                -- to noSpread (returns direction.Unit) before the fire call and
+                -- restored immediately after, so every shot fires dead-center.
                 local part, model, player = findSilentTarget(
                     camPos, mousePos, sa.FOV * sa.FOV, sa.TargetMaxDist * sa.TargetMaxDist
                 )
@@ -579,6 +583,8 @@ return function(Ctx)
                         end
                     end
                 end
+
+                aimed = true
             end
 
             if globals.Tracer.Enabled then

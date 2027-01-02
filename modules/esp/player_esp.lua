@@ -241,6 +241,10 @@ return function(Ctx)
         registerDraw(data, "BoxLeft",   "Line")
         registerDraw(data, "BoxRight",  "Line")
         registerDraw(data, "BoxFilled", "Quad")
+        -- Hairline box outlines: explicit 1px so they stay thin on every theme.
+        for _, k in ipairs({ "BoxTop", "BoxBottom", "BoxLeft", "BoxRight" }) do
+            data[k].Thickness = 1
+        end
 
         local corners = {
             registerDraw(data, "CornerTLH", "Line"), registerDraw(data, "CornerTLV", "Line"),
@@ -248,7 +252,7 @@ return function(Ctx)
             registerDraw(data, "CornerBLH", "Line"), registerDraw(data, "CornerBLV", "Line"),
             registerDraw(data, "CornerBRH", "Line"), registerDraw(data, "CornerBRV", "Line"),
         }
-        for i = 1, #corners do corners[i].Thickness = 2 end
+        for i = 1, #corners do corners[i].Thickness = 1 end
 
         local hpBG = registerDraw(data, "HPBarBG", "Line")
         hpBG.Thickness = 5; hpBG.Visible = false

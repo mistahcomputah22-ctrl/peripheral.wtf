@@ -260,6 +260,37 @@ return function(Ctx)
 
     local hiddenDoors = {}
 
+    -- Continuous removal watcher: listens for new models added to Workspace and
+    -- hides them if they match the removal keywords. Keeps trees/foliage gone
+    -- even when they spawn in after the initial scan.
+    local removalWatcherConn = nil
+    local treesEnabled = false
+    local foliageEnabled = false
+    local function startRemovalWatcher()
+        if removalWatcherConn then return end
+        removalWatcherConn = Workspace.DescendantAdded:Connect(function(desc)
+            if not treesEnabled and not foliageEnabled then return end
+            if not desc:IsA("Model") then return end
+            local name = desc.Name:lower()
+            if treesEnabled and name:find("tree") then
+                State.hiddenTrees[desc] = true
+                setModelTransparency(desc, 1)
+            elseif foliageEnabled and (name:find("bush") or name:find("shrub")
+                or name:find("foliage") or name:find("plant") or name:find("fern")
+                or name:find("leaves") or name:find("grass")) then
+                State.hiddenFoliage[desc] = true
+                setModelTransparency(desc, 1)
+            end
+        end)
+    end
+
+    local function stopRemovalWatcher()
+        if removalWatcherConn then
+            removalWatcherConn:Disconnect()
+            removalWatcherConn = nil
+        end
+    end
+
     local function toggleRemoveDoors(enabled)
         if enabled then
             local elements = Workspace:FindFirstChild("Map")
@@ -291,10 +322,22 @@ return function(Ctx)
 
     local function toggleRemoveTrees(enabled)
         toggleHideModels(enabled, { "tree" }, "hiddenTrees")
+        treesEnabled = enabled
+        if enabled then
+            startRemovalWatcher()
+        elseif not foliageEnabled then
+            stopRemovalWatcher()
+        end
     end
 
     local function toggleRemoveFoliage(enabled)
         toggleHideModels(enabled, { "bush", "shrub", "foliage", "plant", "fern", "leaves", "grass" }, "hiddenFoliage")
+        foliageEnabled = enabled
+        if enabled then
+            startRemovalWatcher()
+        elseif not treesEnabled then
+            stopRemovalWatcher()
+        end
     end
 
     local function restoreLighting()
@@ -420,7 +463,10 @@ return function(Ctx)
         local l = globals.Lighting
         if not l then return end
         if globals.SkyboxEnabled or l.FullBright or l.NoFog or l.Ambient or l.CustomTime then
-            enforceActiveLighting()
+            -- Re-assert every lighting property every frame so AR2's lighting
+            -- controller can't overwrite them mid-frame. Runs on both
+            -- RenderStepped and Heartbeat so we always win.
+            applyLighting()
         end
     end
 

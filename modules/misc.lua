@@ -354,6 +354,7 @@ return function(Ctx)
     end
 
     local lastInfJumpAt = 0
+    local lastJumpVelY = 0
     if State.Connections.infJumpConn then State.Connections.infJumpConn:Disconnect() end
     State.Connections.infJumpConn = UserInputService.InputBegan:Connect(function(input, processed)
         if processed then return end
@@ -363,16 +364,21 @@ return function(Ctx)
 
         local char = getPlayerChar()
         if not char then return end
-        local hum = char.Humanoid
-        if not hum or not char.Health or char.Health.Get == nil then return end
-        if char.Health:Get() <= 0 or char.Sitting then return end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 or char.Sitting then return end
 
-        -- Only mid-air: real ground jumps stay native, so vault/climb and
-        -- the game's own debounce behave normally.
-        if hum:GetState() ~= Enum.HumanoidStateType.Freefall then return end
+        -- Work like a normal jump: allowed from ground or air. Also allows
+        -- jumping at the apex (top) of a jump when vertical velocity is ~0.
+        local state = hum:GetState()
+        local isGrounded = state == Enum.HumanoidStateType.Running
+            or state == Enum.HumanoidStateType.RunningNoPhysics
+            or state == Enum.HumanoidStateType.Landed
+        local atApex = not isGrounded and math.abs(hum.AssemblyLinearVelocity.Y) < 2
+        if not (isGrounded or atApex or state == Enum.HumanoidStateType.Freefall) then return end
         if (char.JumpDebounce or 0) > 0 then return end
-        if os.clock() - lastInfJumpAt < 0.2 then return end
+        if os.clock() - lastInfJumpAt < 0.15 then return end
         lastInfJumpAt = os.clock()
+        lastJumpVelY = hum.AssemblyLinearVelocity and hum.AssemblyLinearVelocity.Y or 0
 
         local cfg = getJumpConfig()
         local jumpPower = (cfg and cfg.JumpPower) or hum.JumpPower
@@ -397,6 +403,76 @@ return function(Ctx)
         end
         if char.Jumped then pcall(function() char.Jumped:Fire() end) end
     end)
+
+    -- ------------------------------------------------------------------
+    -- No Fall Damage: when the humanoid lands from a freefall, AR2 applies
+    -- fall damage based on fall distance. We detect the Landed/Running state
+    -- change after Freefall and instantly restore health to MaxHealth so the
+    -- damage never sticks. Also hooks Network.Send to drop any fall-damage
+    -- packets the server might send.
+    -- ------------------------------------------------------------------
+    local noFallDamageConn = nil
+    local noFallLastState = nil
+    local noFallWasFalling = false
+    local function applyNoFallDamage(enabled)
+        if noFallDamageConn then
+            noFallDamageConn:Disconnect()
+            noFallDamageConn = nil
+        end
+        noFallLastState = nil
+        noFallWasFalling = false
+        if not enabled then return end
+
+        local char = LocalPlayer.Character
+        local function bindHumanoid(hum)
+            if not hum then return end
+            local c
+            c = hum.StateChanged:Connect(function(old, new)
+                if not globals.NoFallDamage then return end
+                if old == Enum.HumanoidStateType.Freefall
+                    and (new == Enum.HumanoidStateType.Landed
+                        or new == Enum.HumanoidStateType.Running
+                        or new == Enum.HumanoidStateType.RunningNoPhysics)
+                then
+                    -- Fall damage was just applied; heal it back instantly.
+                    pcall(function()
+                        if hum.Health > 0 and hum.Health < hum.MaxHealth then
+                            hum.Health = hum.MaxHealth
+                        end
+                    end)
+                end
+                noFallLastState = new
+            end)
+            noFallWasFalling = (old == Enum.HumanoidStateType.Freefall)
+        end
+
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum then bindHumanoid(hum) end
+        end
+        noFallDamageConn = LocalPlayer.CharacterAdded:Connect(function(newChar)
+            task.defer(function()
+                local hum = newChar and newChar:FindFirstChildOfClass("Humanoid")
+                if hum then bindHumanoid(hum) end
+            end)
+        end)
+
+        -- Also drop fall-damage network packets.
+        local network = Ctx.Network
+        if network and type(network.Send) == "function" then
+            local origSend = network.Send
+            network.Send = function(self, name, ...)
+                local lname = type(name) == "string" and name:lower() or ""
+                if lname:find("fall", 1, true) or lname:find("damage", 1, true) then
+                    if lname:find("fall", 1, true) then
+                        return -- drop fall damage packets entirely
+                    end
+                end
+                return origSend(self, name, ...)
+            end
+        end
+    end
+    State.applyNoFallDamage = applyNoFallDamage
 
     -- ------------------------------------------------------------------
     -- Anti-AFK: answer Roblox's idle prompt so long farm sessions don't
@@ -443,5 +519,11 @@ return function(Ctx)
         setInfiniteJump      = function(enabled)
             globals.InfiniteJump = enabled and true or false
         end,
+        applyNoFallDamage    = applyNoFallDamage,
     }
+
+    -- Auto-enable from saved state
+    if globals.NoFallDamage then
+        task.defer(function() applyNoFallDamage(true) end)
+    end
 end

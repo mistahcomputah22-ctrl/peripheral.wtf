@@ -302,6 +302,7 @@ return function(Ctx)
             Enabled        = true,
             Style          = "Cross",
             Size           = 8,
+            Length         = 8,
             Thickness      = 1.5,
             Gap            = 4,
             Color          = RGB(170, 85, 255),

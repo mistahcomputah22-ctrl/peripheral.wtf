@@ -164,7 +164,10 @@ local function renderShotLog()
     logHidden = false
 
     local now = os.clock()
-    local y = getChatBottomY()
+    -- Anchor the shot log below the crosshair (center of screen).
+    local Camera = Services.Camera
+    local vp = Camera and Camera.ViewportSize
+    local y = (vp and vp.Y / 2 + 40) or 400
 
     -- expire old entries
     local i = 1
@@ -217,15 +220,15 @@ local function renderShotLog()
 end
 
 local hitSound = Instance.new("Sound")
-    -- rbxasset built-in: loads instantly, can't be moderated (the old
-    -- rbxassetid://4764109000 asset is dead and played nothing).
-    hitSound.SoundId = "rbxasset://sounds/electronicpingshort.wav"
-    hitSound.Volume  = State.hitSoundVolume
+    -- Classic built-in hitmarker sound (the "old" sound), loaded instantly and
+    -- never moderated. Plays at 100% volume.
+    hitSound.SoundId = "rbxasset://sounds/bip.wav"
+    hitSound.Volume  = 1
     hitSound.Parent  = workspace
 
     local function playHitSound()
         if not hitSound then return end
-        hitSound.Volume = State.hitSoundVolume
+        hitSound.Volume = 1
         hitSound.PlaybackSpeed = 1.15 + math.random() * 0.15
         hitSound:Play()
     end
@@ -314,57 +317,73 @@ local hitSound = Instance.new("Sound")
     local function connectLocalHit()
         if localHitConn then return end
         local Bullets = getBulletsModule()
-        if not Bullets or not Bullets.LocalHit then return end
+        if not Bullets then return end
 
-        -- LocalHit is a custom signal; enable it so hits aren't dropped.
+        -- Approach 1: Bullets.LocalHit custom signal (AR2's native hit feed).
         local LH = Bullets.LocalHit
-        if type(LH.Enable) == "function" then
-            pcall(function() LH:Enable() end)
-        end
+        if type(LH) == "table" or type(LH) == "function" then
+            local function onLocalHit(hitPart, weaponConfig, damageArg, position)
+                if not hitmarkerActive or not globals.Hitmarker.Enabled then return end
+                if not hitPart or not hitPart.Parent then return end
 
-        local function onLocalHit(hitPart, weaponConfig, damageArg, position)
-            if not hitmarkerActive or not globals.Hitmarker.Enabled then return end
-            if not hitPart or not hitPart.Parent then return end
+                local charModel = hitPart:FindFirstAncestorOfClass("Model")
+                if not charModel then return end
 
-            -- Check if the hit part belongs to a character model
-            local charModel = hitPart:FindFirstAncestorOfClass("Model")
-            if not charModel then return end
+                local lpChar = LocalPlayer.Character
+                if charModel == lpChar then return end
 
-            -- Skip if it's the local player's own character
-            local lpChar = LocalPlayer.Character
-            if charModel == lpChar then return end
+                local username = Players:GetPlayerFromCharacter(charModel)
+                username = username and username.Name or charModel.Name
+                local partName = hitPart.Name
 
-            -- Build shot log entry. Humanoid is not required -- AR2 health never
-            -- syncs client-side anyway, so we can't do real kill detection.
-            local username = Players:GetPlayerFromCharacter(charModel)
-            username = username and username.Name or charModel.Name
-            local partName = hitPart.Name
+                local damage = 0
+                if type(damageArg) == "number" then
+                    damage = damageArg
+                elseif type(damageArg) == "table" and type(damageArg.Damage) == "number" then
+                    damage = damageArg.Damage
+                end
 
-            local damage = 0
-            if type(damageArg) == "number" then
-                damage = damageArg
-            elseif type(damageArg) == "table" and type(damageArg.Damage) == "number" then
-                damage = damageArg.Damage
+                local distance = 0
+                local lpHrp = lpChar and lpChar:FindFirstChild("HumanoidRootPart")
+                if lpHrp and position then
+                    distance = (lpHrp.Position - position).Magnitude
+                end
+
+                addShotLog(username, partName, damage, distance, false)
+                fireHitmarker(false)
             end
 
-            local distance = 0
-            local lpHrp = lpChar and lpChar:FindFirstChild("HumanoidRootPart")
-            if lpHrp and position then
-                distance = (lpHrp.Position - position).Magnitude
+            if type(LH.Enable) == "function" then
+                pcall(function() LH:Enable() end)
             end
-
-            addShotLog(username, partName, damage, distance, false)
-
-            -- Fire hitmarker (kill detection not available - victim health
-            -- never syncs client-side, so always use normal color)
-            fireHitmarker(false)
-        end
-
-        local okConn = pcall(function()
-            localHitConn = LH:Connect(onLocalHit)
-        end)
-        if not okConn or not localHitConn then
+            local okConn = pcall(function()
+                if type(LH.Connect) == "function" then
+                    localHitConn = LH:Connect(onLocalHit)
+                end
+            end)
+            if localHitConn then
+                return
+            end
             localHitConn = nil
+        end
+
+        -- Approach 2: Hook Bullets.Fire to register unconfirmed shots in the
+        -- log so the "shot invalidated" logic works even when Bullets.LocalHit
+        -- is unavailable. Does NOT fire hitmarker visuals here -- those only
+        -- fire on actual hit confirmation (LocalHit or Bullet Damage).
+        local origFire = Bullets.Fire
+        if type(origFire) == "function" and not rawget(State, "_hmFireHook") then
+            State._hmFireHook = true
+            Bullets.Fire = function(self, playerController, weaponInstance, weaponData, origin, direction, shotId)
+                local results = table.pack(origFire(self, playerController, weaponInstance, weaponData, origin, direction, shotId))
+                if globals.Hitmarker.Enabled or globals.ShotLogEnabled then
+                    local lpChar = LocalPlayer.Character
+                    local lpHrp = lpChar and lpChar:FindFirstChild("HumanoidRootPart")
+                    local dist = lpHrp and (lpHrp.Position - origin).Magnitude or 0
+                    addShotLog("target", "?", 0, dist, false)
+                end
+                return table.unpack(results, 1, results.n)
+            end
         end
     end
 
@@ -421,15 +440,36 @@ local hitSound = Instance.new("Sound")
             return require(game:GetService("ReplicatedStorage").Client.Libraries.Network)
         end)
         if not ok or type(network) ~= "table" then return end
-        local okAdd, result = pcall(function()
-            return network:Add("Bullet Damage", function(a1, a2, a3, a4)
+
+        local function tryBind(methodName, ...)
+            local fn = network[methodName]
+            if type(fn) ~= "function" then return nil end
+            local ok, result = pcall(fn, network, ...)
+            if ok then return result end
+            return nil
+        end
+
+        -- Try multiple network API patterns for subscribing to hit confirmation.
+        local conn = tryBind("Add", "Bullet Damage", function(a1, a2, a3, a4)
+            if not hitmarkerActive then return end
+            confirmNewestShot(type(a3) == "number" and a3 or nil)
+        end)
+        if not conn then
+            conn = tryBind("Connect", "Bullet Damage", function(a1, a2, a3, a4)
                 if not hitmarkerActive then return end
                 confirmNewestShot(type(a3) == "number" and a3 or nil)
             end)
-        end)
-        if okAdd then
+        end
+        if not conn then
+            conn = tryBind("on", "Bullet Damage", function(a1, a2, a3, a4)
+                if not hitmarkerActive then return end
+                confirmNewestShot(type(a3) == "number" and a3 or nil)
+            end)
+        end
+
+        if conn then
             bulletDamageHooked = true
-            bulletDamageConn = result
+            bulletDamageConn = conn
         end
     end
     connectBulletDamage()

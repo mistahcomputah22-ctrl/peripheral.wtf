@@ -595,6 +595,7 @@ return function(Ctx)
         addList(Cross, "CrosshairStyle", "Style", { "Cross", "Circle", "Dot", "TCross" }, globals.Crosshair.Style,
             function(v) globals.Crosshair.Style = v end)
         addSlider(Cross, "CrosshairSize", "Size", 2, 30, globals.Crosshair.Size, function(v) globals.Crosshair.Size = v end)
+        addSlider(Cross, "CrosshairLength", "Length", 2, 30, globals.Crosshair.Length, function(v) globals.Crosshair.Length = v end)
         addSlider(Cross, "CrosshairGap", "Gap", 0, 20, globals.Crosshair.Gap, function(v) globals.Crosshair.Gap = v end)
         addSlider(Cross, "CrosshairThickness", "Thickness", 1, 5, globals.Crosshair.Thickness, function(v) globals.Crosshair.Thickness = v end, 0.25)
 
@@ -642,6 +643,7 @@ return function(Ctx)
         end)
         addToggle(MiscBox, "NoFallDamage", "No Fall Damage", globals.NoFallDamage, function(v)
             globals.NoFallDamage = v and true or false
+            if Misc.applyNoFallDamage then Misc.applyNoFallDamage(v) end
         end)
         addToggle(MiscBox, "AntiAFK", "Anti-AFK", globals.AntiAFK, function(v)
             if Misc.applyAntiAFK then Misc.applyAntiAFK(v) end
