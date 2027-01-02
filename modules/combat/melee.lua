@@ -81,9 +81,10 @@ return function(Ctx)
         -- without walking the entire map's descendants every tick.
         local zombies = Workspace:FindFirstChild("Zombies")
         if not zombies then return end
-        -- GetDescendants already includes direct children, so one pass pins
-        -- every zombie model in the folder instead of walking it twice each tick.
-        for _, d in ipairs(zombies:GetDescendants()) do
+        -- Zombies are direct children of Workspace.Zombies, so one pass over
+        -- direct children pins every zombie model instead of walking every
+        -- nested part/mesh of every zombie every second.
+        for _, d in ipairs(zombies:GetChildren()) do
             if d:IsA("Model") then
                 setZombieHealth(d, value)
             end

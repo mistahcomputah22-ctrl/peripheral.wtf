@@ -154,6 +154,10 @@ return function(Ctx)
         if typeof(char) == "Instance" then
             local equippedFolder = char:FindFirstChild("Equipped")
             if equippedFolder then
+                if State.reloadChildConn then
+                    State.reloadChildConn:Disconnect()
+                    State.reloadChildConn = nil
+                end
                 State.reloadChildConn = equippedFolder.ChildAdded:Connect(function()
                     task.defer(onEquip)
                 end)
@@ -278,6 +282,10 @@ return function(Ctx)
         if typeof(char) == "Instance" then
             local equippedFolder = char:FindFirstChild("Equipped")
             if equippedFolder then
+                if State.fireModeChildConn then
+                    State.fireModeChildConn:Disconnect()
+                    State.fireModeChildConn = nil
+                end
                 State.fireModeChildConn = equippedFolder.ChildAdded:Connect(function()
                     task.defer(onEquip)
                 end)

@@ -5896,13 +5896,14 @@ return function(Ctx)
             if ok and type(fov) == "number" then originalFOV = fov end
         end
         State.fovTweenConn = RunService.RenderStepped:Connect(function()
-            -- Closure-free pcall, and skip the property write when the
-            -- camera already holds the target FOV (something else set it).
+            -- Read the camera FOV directly (no per-frame pcall overhead) and
+            -- skip the property write when the camera already holds the target
+            -- FOV (something else set it).
             local cam = Services.Camera
             if not cam then return end
-            local ok, current = pcall(readFOV, cam)
-            if ok and current == fovValue then return end
-            pcall(setFOV, cam, fovValue)
+            local current = cam.FieldOfView
+            if current == fovValue then return end
+            cam.FieldOfView = fovValue
         end)
     end
 
@@ -6550,11 +6551,10 @@ return function(Ctx)
             local speed = globals and type(globals.Fly) == "table" and globals.Fly.Speed or 25
             if type(speed) ~= "number" or speed <= 0 then speed = 25 end
             local s = speed / mag
-            -- One Vector3 per Stepped frame while moving, zero when idle. The
-            -- old path built five Vector3s every frame (fwd, rgt, velocity,
-            -- normalized velocity, assignment).
-            hrp.AssemblyLinearVelocity = V3(moveX * s, moveY * s, moveZ * s)
-            Fly.realVelocity = V3(moveX * s, moveY * s, moveZ * s)
+            -- One Vector3 per Stepped frame while moving, zero when idle.
+            local vel = V3(moveX * s, moveY * s, moveZ * s)
+            hrp.AssemblyLinearVelocity = vel
+            Fly.realVelocity = vel
         end
     end
 
@@ -7882,11 +7882,12 @@ return function(Ctx)
         -- tan/aspect/division are computed once per frame instead of per player.
         local vpXHalf = vpX * 0.5
         local vpYHalf = vpY * 0.5
-        local fovRad  = math.rad(Camera.FieldOfView)
-        local tanHf   = mmax(math.tan(fovRad * 0.5), 0.0001)
+        -- vTan (= tan(rad(FOV*0.5))) and aspect were computed above; reuse
+        -- them here instead of re-running math.rad + math.tan for the same FOV.
+        local tanHf   = mmax(vTan, 0.0001)
         -- FieldOfView of 0 makes tanHf == 0, which divides by zero below.
         local invTan  = 1 / tanHf
-        local scaleX  = vpXHalf / (tanHf * (vpX / mmax(vpY, 1)))
+        local scaleX  = vpXHalf / (tanHf * aspect)
         local scaleY  = vpYHalf * invTan
 
         -- Tracer origin depends only on frame-invariant values (origin mode,
@@ -8206,6 +8207,7 @@ return function(Ctx)
     local LocalPlayer = Services.LocalPlayer
     local clamp       = Ctx.Math.clamp
     local V3          = Ctx.Math.V3
+local msqrt       = Ctx.Math.msqrt
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Combat      = Ctx.Combat
@@ -8301,7 +8303,9 @@ return function(Ctx)
 
             if not tracker then
                 tracker = {
-                    lastPos        = hrp.Position,
+                    lastPosX       = hrp.Position.X,
+                    lastPosY       = hrp.Position.Y,
+                    lastPosZ       = hrp.Position.Z,
                     lastTick       = now,
                     smoothed       = ZERO,
                     prevSmoothed   = ZERO,
@@ -8312,42 +8316,50 @@ return function(Ctx)
                 State.VelocityTracker[uid] = tracker
                 continue
             end
-            local dt      = now - tracker.lastTick
             if dt < 0.01 then continue end
 
-            local rawVel = (hrp.Position - tracker.lastPos) / dt
-            tracker.lastPos  = hrp.Position
+            -- Raw velocity in scalar components (no Vector3 allocation).
+            local rawVelX = (hrp.Position.X - tracker.lastPosX) / dt
+            local rawVelY = (hrp.Position.Y - tracker.lastPosY) / dt
+            local rawVelZ = (hrp.Position.Z - tracker.lastPosZ) / dt
+            tracker.lastPosX = hrp.Position.X
+            tracker.lastPosY = hrp.Position.Y
+            tracker.lastPosZ = hrp.Position.Z
             tracker.lastTick = now
 
             local prev        = tracker.smoothed
             local alpha       = clamp(dt * 28, 0.2, 0.7)
-            local newSmoothed = prev + (rawVel - prev) * alpha
+            local sx = prev.X + (rawVelX - prev.X) * alpha
+            local sy = prev.Y + (rawVelY - prev.Y) * alpha
+            local sz = prev.Z + (rawVelZ - prev.Z) * alpha
             tracker.lastDt    = dt
 
-            local horizVel = V3(newSmoothed.X, 0, newSmoothed.Z)
-            if horizVel.Magnitude > 23 then
-                horizVel    = horizVel.Unit * 23
-                newSmoothed = V3(horizVel.X, newSmoothed.Y, horizVel.Z)
+            -- Horizontal speed cap: 23 studs/s, scalar magnitude.
+            local hmag = msqrt(sx * sx + sz * sz)
+            if hmag > 23 then
+                local s = 23 / hmag
+                sx, sz = sx * s, sz * s
             end
-            newSmoothed = V3(newSmoothed.X, clamp(newSmoothed.Y, -80, 80), newSmoothed.Z)
+            sy = clamp(sy, -80, 80)
 
-            local strafeX = prev.X ~= 0 and (newSmoothed.X / prev.X) < -0.3
-            local strafeZ = prev.Z ~= 0 and (newSmoothed.Z / prev.Z) < -0.3
+            local strafeX = prev.X ~= 0 and (sx / prev.X) < -0.3
+            local strafeZ = prev.Z ~= 0 and (sz / prev.Z) < -0.3
             tracker.strafeDetected = strafeX or strafeZ
 
-            local finalVel = newSmoothed
-            if strafeX then finalVel = V3(finalVel.X * 0.3, finalVel.Y, finalVel.Z) end
-            if strafeZ then finalVel = V3(finalVel.X, finalVel.Y, finalVel.Z * 0.3) end
-
-            local rawAccel = (finalVel - prev) / dt
-            tracker.accel = V3(
-                clamp(rawAccel.X, -200, 200),
-                clamp(rawAccel.Y, -200, 200),
-                clamp(rawAccel.Z, -200, 200)
-            )
+            if strafeX then sx = sx * 0.3 end
+            if strafeZ then sz = sz * 0.3 end
 
             tracker.prevSmoothed = prev
-            tracker.smoothed     = finalVel
+            tracker.smoothed     = V3(sx, sy, sz)
+
+            local rawAccelX = (sx - prev.X) / dt
+            local rawAccelY = (sy - prev.Y) / dt
+            local rawAccelZ = (sz - prev.Z) / dt
+            tracker.accel = V3(
+                clamp(rawAccelX, -200, 200),
+                clamp(rawAccelY, -200, 200),
+                clamp(rawAccelZ, -200, 200)
+            )
         end
     end
 
@@ -9157,6 +9169,10 @@ return function(Ctx)
         if typeof(char) == "Instance" then
             local equippedFolder = char:FindFirstChild("Equipped")
             if equippedFolder then
+                if State.reloadChildConn then
+                    State.reloadChildConn:Disconnect()
+                    State.reloadChildConn = nil
+                end
                 State.reloadChildConn = equippedFolder.ChildAdded:Connect(function()
                     task.defer(onEquip)
                 end)
@@ -9281,6 +9297,10 @@ return function(Ctx)
         if typeof(char) == "Instance" then
             local equippedFolder = char:FindFirstChild("Equipped")
             if equippedFolder then
+                if State.fireModeChildConn then
+                    State.fireModeChildConn:Disconnect()
+                    State.fireModeChildConn = nil
+                end
                 State.fireModeChildConn = equippedFolder.ChildAdded:Connect(function()
                     task.defer(onEquip)
                 end)
@@ -9705,9 +9725,10 @@ return function(Ctx)
         -- without walking the entire map's descendants every tick.
         local zombies = Workspace:FindFirstChild("Zombies")
         if not zombies then return end
-        -- GetDescendants already includes direct children, so one pass pins
-        -- every zombie model in the folder instead of walking it twice each tick.
-        for _, d in ipairs(zombies:GetDescendants()) do
+        -- Zombies are direct children of Workspace.Zombies, so one pass over
+        -- direct children pins every zombie model instead of walking every
+        -- nested part/mesh of every zombie every second.
+        for _, d in ipairs(zombies:GetChildren()) do
             if d:IsA("Model") then
                 setZombieHealth(d, value)
             end
@@ -11972,20 +11993,16 @@ return function(Ctx)
         addSlider(Chams, "ChamsFillTrans", "Fill Transparency", 0, 100, globals.Chams.FillTransparency * 100, function(v)
             local val = v / 100
             globals.Chams.FillTransparency = val
-            for _, d in next, State.ESPObjects do if d.Highlight then d.Highlight.FillTransparency = val end end
         end)
         addSlider(Chams, "ChamsOutlineTrans", "Outline Transparency", 0, 100, globals.Chams.OutlineTransparency * 100, function(v)
             local val = v / 100
             globals.Chams.OutlineTransparency = val
-            for _, d in next, State.ESPObjects do if d.Highlight then d.Highlight.OutlineTransparency = val end end
         end)
         addColor(Chams, "ChamsColor", "Fill Color", globals.Chams.Color, function(v)
             globals.Chams.Color = v
-            for _, d in next, State.ESPObjects do if d.Highlight then d.Highlight.FillColor = v end end
         end)
         addColor(Chams, "ChamsOutlineColor", "Outline Color", globals.Chams.OutlineColor, function(v)
             globals.Chams.OutlineColor = v
-            for _, d in next, State.ESPObjects do if d.Highlight then d.Highlight.OutlineColor = v end end
         end)
 
         local ESPC = col2:AddSection("ESP Colors")
@@ -12005,7 +12022,6 @@ return function(Ctx)
             function(v) globals.Corpse.MaxDistance = v end)
         addColor(Corpse, "CorpseColor", "Color", globals.Corpse.Color, function(v)
             globals.Corpse.Color = v
-            for _, d in pairs(State.CorpseESP) do if d.Draw then pcall(function() setrenderproperty(d.Draw, "Color", v) end) end end
         end)
 
         local VehESP = col2:AddSection("Vehicle ESP")

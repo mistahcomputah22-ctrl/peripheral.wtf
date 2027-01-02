@@ -211,11 +211,10 @@ return function(Ctx)
             local speed = globals and type(globals.Fly) == "table" and globals.Fly.Speed or 25
             if type(speed) ~= "number" or speed <= 0 then speed = 25 end
             local s = speed / mag
-            -- One Vector3 per Stepped frame while moving, zero when idle. The
-            -- old path built five Vector3s every frame (fwd, rgt, velocity,
-            -- normalized velocity, assignment).
-            hrp.AssemblyLinearVelocity = V3(moveX * s, moveY * s, moveZ * s)
-            Fly.realVelocity = V3(moveX * s, moveY * s, moveZ * s)
+            -- One Vector3 per Stepped frame while moving, zero when idle.
+            local vel = V3(moveX * s, moveY * s, moveZ * s)
+            hrp.AssemblyLinearVelocity = vel
+            Fly.realVelocity = vel
         end
     end
 

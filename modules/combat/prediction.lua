@@ -9,6 +9,7 @@ return function(Ctx)
     local LocalPlayer = Services.LocalPlayer
     local clamp       = Ctx.Math.clamp
     local V3          = Ctx.Math.V3
+local msqrt       = Ctx.Math.msqrt
     local State       = Ctx.State
     local globals     = Ctx.globals
     local Combat      = Ctx.Combat
@@ -104,7 +105,9 @@ return function(Ctx)
 
             if not tracker then
                 tracker = {
-                    lastPos        = hrp.Position,
+                    lastPosX       = hrp.Position.X,
+                    lastPosY       = hrp.Position.Y,
+                    lastPosZ       = hrp.Position.Z,
                     lastTick       = now,
                     smoothed       = ZERO,
                     prevSmoothed   = ZERO,
@@ -115,42 +118,50 @@ return function(Ctx)
                 State.VelocityTracker[uid] = tracker
                 continue
             end
-            local dt      = now - tracker.lastTick
             if dt < 0.01 then continue end
 
-            local rawVel = (hrp.Position - tracker.lastPos) / dt
-            tracker.lastPos  = hrp.Position
+            -- Raw velocity in scalar components (no Vector3 allocation).
+            local rawVelX = (hrp.Position.X - tracker.lastPosX) / dt
+            local rawVelY = (hrp.Position.Y - tracker.lastPosY) / dt
+            local rawVelZ = (hrp.Position.Z - tracker.lastPosZ) / dt
+            tracker.lastPosX = hrp.Position.X
+            tracker.lastPosY = hrp.Position.Y
+            tracker.lastPosZ = hrp.Position.Z
             tracker.lastTick = now
 
             local prev        = tracker.smoothed
             local alpha       = clamp(dt * 28, 0.2, 0.7)
-            local newSmoothed = prev + (rawVel - prev) * alpha
+            local sx = prev.X + (rawVelX - prev.X) * alpha
+            local sy = prev.Y + (rawVelY - prev.Y) * alpha
+            local sz = prev.Z + (rawVelZ - prev.Z) * alpha
             tracker.lastDt    = dt
 
-            local horizVel = V3(newSmoothed.X, 0, newSmoothed.Z)
-            if horizVel.Magnitude > 23 then
-                horizVel    = horizVel.Unit * 23
-                newSmoothed = V3(horizVel.X, newSmoothed.Y, horizVel.Z)
+            -- Horizontal speed cap: 23 studs/s, scalar magnitude.
+            local hmag = msqrt(sx * sx + sz * sz)
+            if hmag > 23 then
+                local s = 23 / hmag
+                sx, sz = sx * s, sz * s
             end
-            newSmoothed = V3(newSmoothed.X, clamp(newSmoothed.Y, -80, 80), newSmoothed.Z)
+            sy = clamp(sy, -80, 80)
 
-            local strafeX = prev.X ~= 0 and (newSmoothed.X / prev.X) < -0.3
-            local strafeZ = prev.Z ~= 0 and (newSmoothed.Z / prev.Z) < -0.3
+            local strafeX = prev.X ~= 0 and (sx / prev.X) < -0.3
+            local strafeZ = prev.Z ~= 0 and (sz / prev.Z) < -0.3
             tracker.strafeDetected = strafeX or strafeZ
 
-            local finalVel = newSmoothed
-            if strafeX then finalVel = V3(finalVel.X * 0.3, finalVel.Y, finalVel.Z) end
-            if strafeZ then finalVel = V3(finalVel.X, finalVel.Y, finalVel.Z * 0.3) end
-
-            local rawAccel = (finalVel - prev) / dt
-            tracker.accel = V3(
-                clamp(rawAccel.X, -200, 200),
-                clamp(rawAccel.Y, -200, 200),
-                clamp(rawAccel.Z, -200, 200)
-            )
+            if strafeX then sx = sx * 0.3 end
+            if strafeZ then sz = sz * 0.3 end
 
             tracker.prevSmoothed = prev
-            tracker.smoothed     = finalVel
+            tracker.smoothed     = V3(sx, sy, sz)
+
+            local rawAccelX = (sx - prev.X) / dt
+            local rawAccelY = (sy - prev.Y) / dt
+            local rawAccelZ = (sz - prev.Z) / dt
+            tracker.accel = V3(
+                clamp(rawAccelX, -200, 200),
+                clamp(rawAccelY, -200, 200),
+                clamp(rawAccelZ, -200, 200)
+            )
         end
     end
 

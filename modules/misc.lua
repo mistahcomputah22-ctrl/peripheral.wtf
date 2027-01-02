@@ -269,13 +269,14 @@ return function(Ctx)
             if ok and type(fov) == "number" then originalFOV = fov end
         end
         State.fovTweenConn = RunService.RenderStepped:Connect(function()
-            -- Closure-free pcall, and skip the property write when the
-            -- camera already holds the target FOV (something else set it).
+            -- Read the camera FOV directly (no per-frame pcall overhead) and
+            -- skip the property write when the camera already holds the target
+            -- FOV (something else set it).
             local cam = Services.Camera
             if not cam then return end
-            local ok, current = pcall(readFOV, cam)
-            if ok and current == fovValue then return end
-            pcall(setFOV, cam, fovValue)
+            local current = cam.FieldOfView
+            if current == fovValue then return end
+            cam.FieldOfView = fovValue
         end)
     end
 
