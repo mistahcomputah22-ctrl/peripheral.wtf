@@ -39,6 +39,9 @@ return function(Ctx)
             end
             return atmo
         end
+        -- The Atmosphere was destroyed or re-parented (AR2 controller mode swap).
+        -- Drop the stale snapshot so the new object gets fresh-original values.
+        atmosphereSnapshot = nil
         atmo = Lighting:FindFirstChildOfClass("Atmosphere")
         cachedAtmosphere = atmo
         if atmo and not atmosphereSnapshot then
@@ -485,16 +488,18 @@ return function(Ctx)
         if not l then return end
         if globals.SkyboxEnabled or l.FullBright or l.NoFog or l.Ambient or l.CustomTime then
             -- Re-assert every lighting property every frame so AR2's lighting
-            -- controller can't overwrite them mid-frame. Runs on both
-            -- RenderStepped and Heartbeat so we always win.
-            applyLighting()
+            -- controller can't overwrite them. Runs on both RenderStepped and
+            -- Heartbeat so we always win against mode swaps.
+            enforceActiveLighting()
         end
     end
 
-    -- Re-assert lighting once per frame. RenderStepped runs after AR2's
-    -- controller writes and before the frame renders, so one phase is enough;
-    -- the old duplicate Heartbeat connection re-ran the same work every frame.
-    State.Connections.lightingConn = RunService.RenderStepped:Connect(tickLighting)
+    -- Re-assert lighting every frame. RenderStepped runs after AR2's controller
+    -- writes and before the frame renders; Heartbeat runs after the game's
+    -- physics/lighting step. Both together mean AR2 can't overwrite between
+    -- frames.
+    State.Connections.lightingConn  = RunService.RenderStepped:Connect(tickLighting)
+    State.Connections.lightingConn2 = RunService.Heartbeat:Connect(tickLighting)
 
     local function getLightingModeValues()
         local values  = { "Main Menu" }

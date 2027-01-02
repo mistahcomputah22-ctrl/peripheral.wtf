@@ -3385,7 +3385,6 @@ return function(Ctx)
         },
         ShotLogEnabled = false,
         MeleeBackshot  = false,
-        ZombieHealth   = false,
 
         Tracer = {
             Enabled      = true,
@@ -3415,7 +3414,6 @@ return function(Ctx)
         NoFallDamage      = false,
         InfiniteJump      = false,
         AntiAFK           = false,
-        ZombieFarm        = { Enabled = false, Range = 9, Interval = 0.6 },
     }
 
     Ctx.State   = State
@@ -4053,6 +4051,9 @@ return function(Ctx)
             end
             return atmo
         end
+        -- The Atmosphere was destroyed or re-parented (AR2 controller mode swap).
+        -- Drop the stale snapshot so the new object gets fresh-original values.
+        atmosphereSnapshot = nil
         atmo = Lighting:FindFirstChildOfClass("Atmosphere")
         cachedAtmosphere = atmo
         if atmo and not atmosphereSnapshot then
@@ -4499,16 +4500,18 @@ return function(Ctx)
         if not l then return end
         if globals.SkyboxEnabled or l.FullBright or l.NoFog or l.Ambient or l.CustomTime then
             -- Re-assert every lighting property every frame so AR2's lighting
-            -- controller can't overwrite them mid-frame. Runs on both
-            -- RenderStepped and Heartbeat so we always win.
-            applyLighting()
+            -- controller can't overwrite them. Runs on both RenderStepped and
+            -- Heartbeat so we always win against mode swaps.
+            enforceActiveLighting()
         end
     end
 
-    -- Re-assert lighting once per frame. RenderStepped runs after AR2's
-    -- controller writes and before the frame renders, so one phase is enough;
-    -- the old duplicate Heartbeat connection re-ran the same work every frame.
-    State.Connections.lightingConn = RunService.RenderStepped:Connect(tickLighting)
+    -- Re-assert lighting every frame. RenderStepped runs after AR2's controller
+    -- writes and before the frame renders; Heartbeat runs after the game's
+    -- physics/lighting step. Both together mean AR2 can't overwrite between
+    -- frames.
+    State.Connections.lightingConn  = RunService.RenderStepped:Connect(tickLighting)
+    State.Connections.lightingConn2 = RunService.Heartbeat:Connect(tickLighting)
 
     local function getLightingModeValues()
         local values  = { "Main Menu" }
@@ -6532,10 +6535,6 @@ return function(Ctx)
             return
         end
 
-        if not isFlying then
-            startFlying(hum)
-        end
-
         -- Compute input direction (camera-relative horizontal, world vertical)
         local moveX, moveY, moveZ = 0, 0, 0
         local cam = Services.Camera
@@ -6567,16 +6566,28 @@ return function(Ctx)
         if UserInputService:IsKeyDown(KC_SPACE) then moveY = 1 end
         if UserInputService:IsKeyDown(KC_LCTRL) then moveY = -1 end
 
-        -- Normalize and scale to fly speed (read live so the slider works)
         local mag = msqrt(moveX * moveX + moveY * moveY + moveZ * moveZ)
+
+        -- Only engage fly when there is actual movement input. This prevents
+        -- PlatformStand + AssemblyLinearVelocity from fighting normal walking
+        -- on the ground (which causes rubberbanding). When idle, cancel
+        -- momentum and release PlatformStand so the Humanoid regains control.
         if mag > 0 then
+            if not isFlying then
+                startFlying(hum)
+            end
             local speed = globals and type(globals.Fly) == "table" and globals.Fly.Speed or 25
             if type(speed) ~= "number" or speed <= 0 then speed = 25 end
             local s = speed / mag
-            -- One Vector3 per Stepped frame while moving, zero when idle.
             local vel = V3(moveX * s, moveY * s, moveZ * s)
             hrp.AssemblyLinearVelocity = vel
             Fly.realVelocity = vel
+        else
+            if isFlying then
+                stopFlying(activeHum or hum)
+            end
+            hrp.AssemblyLinearVelocity = ZERO
+            Fly.realVelocity = ZERO
         end
     end
 
@@ -9819,123 +9830,7 @@ return function(Ctx)
     local meleeState = {
         sendOriginal   = nil,
         sendHooked     = false,
-        zombieConn     = nil,
-        zombiePinConn  = nil,
-        zombieHealth   = 100,
     }
-
-    -- Value-object names scanned per zombie; hoisted so the pin loop does
-    -- not allocate a fresh list on every call.
-    local ZOMBIE_HEALTH_FIELDS = { "Health", "MaxHealth", "HP", "ZombieHealth", "ZombieHP" }
-
-    -- ------------------------------------------------------------------
-    -- Zombie health pinning
-    -- ------------------------------------------------------------------
-    local function setZombieHealth(instance, value)
-        if not instance or not instance.Parent then return end
-
-        -- Humanoid (some zombies might carry one)
-        local humanoid = instance:FindFirstChildOfClass("Humanoid")
-        if humanoid then
-            pcall(function() humanoid.MaxHealth = value end)
-            pcall(function() humanoid.Health = value end)
-        end
-
-        -- Value objects (Health, MaxHealth, HP, etc.)
-        for _, name in ipairs(ZOMBIE_HEALTH_FIELDS) do
-            local v = instance:FindFirstChild(name, true)
-            if v and v:IsA("ValueBase") then
-                pcall(function() v.Value = value end)
-            end
-        end
-
-        -- Attributes
-        local ok, attrs = pcall(function() return instance:GetAttributes() end)
-        if ok and type(attrs) == "table" then
-            for k, _ in pairs(attrs) do
-                local kl = k:lower()
-                if kl:find("health") or kl:find("hp") then
-                    pcall(function() instance:SetAttribute(k, value) end)
-                end
-            end
-        end
-    end
-
-    local function pinAllZombies(value)
-        -- Zombies always live in Workspace.Zombies (AR2's own resource lookup
-        -- is "Workspace.Zombies"), so scanning that folder covers every case
-        -- without walking the entire map's descendants every tick.
-        local zombies = Workspace:FindFirstChild("Zombies")
-        if not zombies then return end
-        -- Zombies are direct children of Workspace.Zombies, so one pass over
-        -- direct children pins every zombie model instead of walking every
-        -- nested part/mesh of every zombie every second.
-        for _, d in ipairs(zombies:GetChildren()) do
-            if d:IsA("Model") then
-                setZombieHealth(d, value)
-            end
-        end
-    end
-
-    local function pinZombieHealth(enabled)
-        if not enabled then
-            if meleeState.zombieConn then
-                meleeState.zombieConn:Disconnect()
-                meleeState.zombieConn = nil
-            end
-            if meleeState.zombiePinConn then
-                meleeState.zombiePinConn:Disconnect()
-                meleeState.zombiePinConn = nil
-            end
-            return
-        end
-
-        pinAllZombies(meleeState.zombieHealth)
-
-        -- Watch for new zombies. Prefer a Zombies-folder listener (cheap,
-        -- pre-filtered); the workspace-wide listener only runs while the
-        -- folder does not exist yet, purely to bootstrap it.
-        if meleeState.zombieConn then
-            meleeState.zombieConn:Disconnect()
-            meleeState.zombieConn = nil
-        end
-        local zombies = Workspace:FindFirstChild("Zombies")
-        if zombies then
-            meleeState.zombieConn = zombies.DescendantAdded:Connect(function(d)
-                if d:IsA("Model") then
-                    task.defer(function()
-                        setZombieHealth(d, meleeState.zombieHealth)
-                    end)
-                end
-            end)
-        else
-            meleeState.zombieConn = Workspace.ChildAdded:Connect(function(child)
-                if child.Name == "Zombies" then
-                    task.defer(function()
-                        if meleeState.zombieConn then
-                            meleeState.zombieConn:Disconnect()
-                        end
-                        pinZombieHealth(true)
-                    end)
-                end
-            end)
-        end
-
-        -- Continuous re-pin: the game resets zombie health, so re-apply once
-        -- per second to keep it pinned at the target value.
-        if meleeState.zombiePinConn then
-            meleeState.zombiePinConn:Disconnect()
-            meleeState.zombiePinConn = nil
-        end
-        local lastPin = 0
-        meleeState.zombiePinConn = RunService.Heartbeat:Connect(function()
-            local now = tick()
-            if now - lastPin >= 1 then
-                lastPin = now
-                pinAllZombies(meleeState.zombieHealth)
-            end
-        end)
-    end
 
     -- ------------------------------------------------------------------
     -- Melee backshot: hook Network.Send to rewrite "Melee Hit Register"
@@ -10004,94 +9899,6 @@ return function(Ctx)
     -- is equipped (firearms carry FireConfig; melee items don't), so
     -- leaving a gun equipped just does nothing instead of spraying ammo.
     -- ------------------------------------------------------------------
-    local farmConn = nil
-    local nextSwingAt = 0
-
-    local function getPlayerClass()
-        local ok, pc = pcall(function()
-            return Ctx.Require(ReplicatedStorage.Client.Classes.Players).get()
-        end)
-        if ok and pc then return pc end
-        return nil
-    end
-
-    local function useItemAction(state)
-        local pc = getPlayerClass()
-        if not pc or not pc.Character then return end
-        local actions = pc.Character.Actions
-        if actions and type(actions.UseItem) == "function" then
-            pcall(actions.UseItem, pc.Character, state)
-        end
-    end
-
-    local function equippedIsMelee()
-        local pc = getPlayerClass()
-        if not pc or not pc.Character then return false end
-        local ok, item = pcall(function() return pc.Character.EquippedItem end)
-        if not ok or type(item) ~= "table" then return false end
-        local ok2, inner = pcall(function() return item.__item or item end)
-        if not ok2 or type(inner) ~= "table" then return false end
-        return inner.FireConfig == nil
-    end
-
-    local function stopFarm()
-        if farmConn then
-            farmConn:Disconnect()
-            farmConn = nil
-        end
-        -- Do NOT clear meleeState.farmSwinging or fire End here. The current
-        -- swing's 0.08s-delayed closure owns the Begin/End pairing: it checks
-        -- farmSwinging at run time and fires End exactly once. Clearing it first
-        -- (or firing End synchronously) would either make the delayed closure
-        -- skip End and leave the melee action stuck in Begin state, or double-End.
-    end
-
-    local function startFarm()
-        if farmConn then return end
-        farmConn = RunService.Heartbeat:Connect(function()
-            if not globals.ZombieFarm.Enabled then return end
-
-            local now = tick()
-            if now < nextSwingAt then return end
-
-            local char = LocalPlayer.Character
-            local hrp  = char and char:FindFirstChild("HumanoidRootPart")
-            local hum  = char and char:FindFirstChildOfClass("Humanoid")
-            if not hrp or not hum or hum.Health <= 0 or hum.SeatPart then return end
-            if not equippedIsMelee() then return end
-
-            local zombies = Workspace:FindFirstChild("Zombies")
-            if not zombies then return end
-
-            local pos   = hrp.Position
-            local range = globals.ZombieFarm.Range or 9
-            local best, bestDist = nil, range
-            for _, z in ipairs(zombies:GetChildren()) do
-                local root = z and z:FindFirstChild("HumanoidRootPart")
-                if root then
-                    local d = (root.Position - pos).Magnitude
-                    if d <= bestDist then
-                        bestDist = d
-                        best = root
-                    end
-                end
-            end
-            if not best then return end
-
-            -- Begin/End pulse, same cadence pattern as the semi-auto
-            -- triggerbot.
-            meleeState.farmSwinging = true
-            useItemAction("Begin")
-            nextSwingAt = now + math.max(0.2, globals.ZombieFarm.Interval or 0.6)
-            task.delay(0.08, function()
-                if meleeState.farmSwinging then
-                    meleeState.farmSwinging = false
-                    useItemAction("End")
-                end
-            end)
-        end)
-    end
-
     -- ------------------------------------------------------------------
     -- Public API
     -- ------------------------------------------------------------------
@@ -10100,35 +9907,13 @@ return function(Ctx)
         globals.MeleeBackshot = enabled and true or false
     end
 
-    function Melee.applyZombieHealth(enabled, value)
-        meleeState.zombieHealth = value or 100
-        pinZombieHealth(enabled)
-        globals.ZombieHealth = enabled and true or false
-    end
-
-    function Melee.applyZombieFarm(enabled, range, interval)
-        if range then globals.ZombieFarm.Range = range end
-        if interval then globals.ZombieFarm.Interval = interval end
-        globals.ZombieFarm.Enabled = enabled and true or false
-        if enabled then
-            startFarm()   -- drives the Begin/End pulse against the nearest zombie
-        else
-            stopFarm()
-        end
-    end
-
     function Melee.cleanup()
         hookMeleeSend(false)
-        pinZombieHealth(false)
-        stopFarm()
     end
 
     -- Auto-enable from saved state
     if globals.MeleeBackshot then
         task.defer(function() Melee.applyBackshot(true) end)
-    end
-    if globals.ZombieHealth then
-        task.defer(function() Melee.applyZombieHealth(true, meleeState.zombieHealth) end)
     end
 
     return Melee
@@ -12263,25 +12048,6 @@ return function(Ctx)
         local MeleeSec = col2:AddSection("Melee")
         addToggle(MeleeSec, "MeleeBackshot", "Melee Backshot", globals.MeleeBackshot, function(v)
             if Ctx.Melee then Ctx.Melee.applyBackshot(v) end
-        end)
-        addToggle(MeleeSec, "ZombieHealth", "Zombie Health", globals.ZombieHealth, function(v)
-            if Ctx.Melee then Ctx.Melee.applyZombieHealth(v, (zombieHealthSlider and zombieHealthSlider.value) or 100) end
-        end)
-        zombieHealthSlider = addSlider(MeleeSec, "ZombieHealthValue", "Zombie Health", 1, 500, 100, function(v)
-            if Ctx.Melee and globals.ZombieHealth then Ctx.Melee.applyZombieHealth(true, v) end
-        end)
-
-        local farmRangeSlider, farmIntervalSlider
-        addToggle(MeleeSec, "ZombieFarmEnabled", "Zombie Farm (Auto-Swing)", globals.ZombieFarm.Enabled, function(v)
-            if Ctx.Melee then
-                Ctx.Melee.applyZombieFarm(v, nil, (farmIntervalSlider and farmIntervalSlider.value) and (farmIntervalSlider.value / 100) or nil)
-            end
-        end)
-        farmRangeSlider = addSlider(MeleeSec, "ZombieFarmRange", "Farm Range", 4, 30, globals.ZombieFarm.Range, function(v)
-            if Ctx.Melee and globals.ZombieFarm.Enabled then Ctx.Melee.applyZombieFarm(true, v, nil) end
-        end)
-        farmIntervalSlider = addSlider(MeleeSec, "ZombieFarmInterval", "Swing Interval", 20, 200, 60, function(v)
-            if Ctx.Melee and globals.ZombieFarm.Enabled then Ctx.Melee.applyZombieFarm(true, nil, v / 100) end
         end)
     end
 

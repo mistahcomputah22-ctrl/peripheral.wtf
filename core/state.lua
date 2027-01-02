@@ -325,7 +325,6 @@ return function(Ctx)
         },
         ShotLogEnabled = false,
         MeleeBackshot  = false,
-        ZombieHealth   = false,
 
         Tracer = {
             Enabled      = true,
@@ -355,7 +354,6 @@ return function(Ctx)
         NoFallDamage      = false,
         InfiniteJump      = false,
         AntiAFK           = false,
-        ZombieFarm        = { Enabled = false, Range = 9, Interval = 0.6 },
     }
 
     Ctx.State   = State

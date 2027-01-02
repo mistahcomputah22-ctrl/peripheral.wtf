@@ -170,10 +170,6 @@ return function(Ctx)
             return
         end
 
-        if not isFlying then
-            startFlying(hum)
-        end
-
         -- Compute input direction (camera-relative horizontal, world vertical)
         local moveX, moveY, moveZ = 0, 0, 0
         local cam = Services.Camera
@@ -205,16 +201,28 @@ return function(Ctx)
         if UserInputService:IsKeyDown(KC_SPACE) then moveY = 1 end
         if UserInputService:IsKeyDown(KC_LCTRL) then moveY = -1 end
 
-        -- Normalize and scale to fly speed (read live so the slider works)
         local mag = msqrt(moveX * moveX + moveY * moveY + moveZ * moveZ)
+
+        -- Only engage fly when there is actual movement input. This prevents
+        -- PlatformStand + AssemblyLinearVelocity from fighting normal walking
+        -- on the ground (which causes rubberbanding). When idle, cancel
+        -- momentum and release PlatformStand so the Humanoid regains control.
         if mag > 0 then
+            if not isFlying then
+                startFlying(hum)
+            end
             local speed = globals and type(globals.Fly) == "table" and globals.Fly.Speed or 25
             if type(speed) ~= "number" or speed <= 0 then speed = 25 end
             local s = speed / mag
-            -- One Vector3 per Stepped frame while moving, zero when idle.
             local vel = V3(moveX * s, moveY * s, moveZ * s)
             hrp.AssemblyLinearVelocity = vel
             Fly.realVelocity = vel
+        else
+            if isFlying then
+                stopFlying(activeHum or hum)
+            end
+            hrp.AssemblyLinearVelocity = ZERO
+            Fly.realVelocity = ZERO
         end
     end
 

@@ -494,25 +494,6 @@ return function(Ctx)
         addToggle(MeleeSec, "MeleeBackshot", "Melee Backshot", globals.MeleeBackshot, function(v)
             if Ctx.Melee then Ctx.Melee.applyBackshot(v) end
         end)
-        addToggle(MeleeSec, "ZombieHealth", "Zombie Health", globals.ZombieHealth, function(v)
-            if Ctx.Melee then Ctx.Melee.applyZombieHealth(v, (zombieHealthSlider and zombieHealthSlider.value) or 100) end
-        end)
-        zombieHealthSlider = addSlider(MeleeSec, "ZombieHealthValue", "Zombie Health", 1, 500, 100, function(v)
-            if Ctx.Melee and globals.ZombieHealth then Ctx.Melee.applyZombieHealth(true, v) end
-        end)
-
-        local farmRangeSlider, farmIntervalSlider
-        addToggle(MeleeSec, "ZombieFarmEnabled", "Zombie Farm (Auto-Swing)", globals.ZombieFarm.Enabled, function(v)
-            if Ctx.Melee then
-                Ctx.Melee.applyZombieFarm(v, nil, (farmIntervalSlider and farmIntervalSlider.value) and (farmIntervalSlider.value / 100) or nil)
-            end
-        end)
-        farmRangeSlider = addSlider(MeleeSec, "ZombieFarmRange", "Farm Range", 4, 30, globals.ZombieFarm.Range, function(v)
-            if Ctx.Melee and globals.ZombieFarm.Enabled then Ctx.Melee.applyZombieFarm(true, v, nil) end
-        end)
-        farmIntervalSlider = addSlider(MeleeSec, "ZombieFarmInterval", "Swing Interval", 20, 200, 60, function(v)
-            if Ctx.Melee and globals.ZombieFarm.Enabled then Ctx.Melee.applyZombieFarm(true, nil, v / 100) end
-        end)
     end
 
     local function buildWorldTab(tab)
