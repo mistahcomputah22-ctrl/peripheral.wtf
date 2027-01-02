@@ -278,37 +278,63 @@ return function(Ctx)
     local function resolveVelocity(player, part, origin, targetPos, bulletSpeed, usePrediction)
         if not usePrediction then return ZERO, ZERO end
 
-        local root = (part.Parent and part.Parent.PrimaryPart) or part
-        local okVelocity, direct = pcall(readAssemblyVelocity, root)
-        if not okVelocity or typeof(direct) ~= "Vector3" then direct = nil end
-
         local tr = State.VelocityTracker[player.UserId]
-        local base = direct
-        if not base and tr and tr.smoothed then base = tr.smoothed end
-        if not base then return ZERO, ZERO end
+        if not tr then return ZERO, ZERO end
+
+        -- Choose velocity source by movement type:
+        --  * Jumping: raw vertical velocity (smoothed lags behind gravity/jump force)
+        --  * Jittering/strafing: raw instantaneous velocity (smoothed lags direction flips)
+        --  * Grounded walking: smoothed velocity (stable, filters noise)
+        local useRaw = tr.isJumping or tr.jitterScore > 0.3
+        local vx, vy, vz
+        if useRaw then
+            vx, vy, vz = tr.rawVelX or 0, tr.rawVelY or 0, tr.rawVelZ or 0
+        else
+            local sm = tr.smoothed
+            vx, vy, vz = sm.X, sm.Y, sm.Z
+        end
+
+        -- Fallback to direct AssemblyLinearVelocity when tracker is cold.
+        if (vx == 0 and vy == 0 and vz == 0) then
+            local root = (part.Parent and part.Parent.PrimaryPart) or part
+            local okVelocity, direct = pcall(readAssemblyVelocity, root)
+            if okVelocity and typeof(direct) == "Vector3" then
+                vx, vy, vz = direct.X, direct.Y, direct.Z
+            else
+                return ZERO, ZERO
+            end
+        end
 
         local dx = targetPos.X - origin.X
         local dy = targetPos.Y - origin.Y
         local dz = targetPos.Z - origin.Z
         local dist = msqrt(dx * dx + dy * dy + dz * dz)
 
-        local predScale = clamp((dist - 5) / 70, 0.0, 1.0)
+        -- Prediction scale: distance-based, boosted for jumpers/jitterers
+        -- since erratic targets need more lead to compensate for solver lag.
+        local predScale = clamp((dist - 3) / 60, 0.0, 1.0)
+        if tr.isJumping then predScale = clamp(predScale + 0.25, 0, 1) end
+        if tr.jitterScore > 0.5 then predScale = clamp(predScale + 0.15, 0, 1) end
+
+        -- Higher velocity clamp for jumpers and fast strafers.
+        local vCap = tr.isJumping and 220 or (tr.jitterScore > 0.3 and 160 or 140)
         local vel = V3(
-            clamp(base.X, -120, 120),
-            clamp(base.Y, -120, 120),
-            clamp(base.Z, -120, 120)
+            clamp(vx, -vCap, vCap),
+            clamp(vy, -vCap, vCap),
+            clamp(vz, -vCap, vCap)
         ) * predScale
 
-        local accel = (tr and tr.accel) or ZERO
-        if accel ~= ZERO then
-            accel = accel * (0.35 * predScale)
-            if tr.strafeDetected then accel = accel * 0.4 end
-            accel = V3(
-                clamp(accel.X, -120, 120),
-                clamp(accel.Y, -120, 120),
-                clamp(accel.Z, -120, 120)
-            )
-        end
+        -- Acceleration: boosted when jittering (actively changing direction)
+        -- and when jumping (gravity + jump impulse).
+        local accel = tr.accel or ZERO
+        local accScale = 0.45 * predScale
+        if tr.jitterScore > 0.3 then accScale = accScale * 1.5 end
+        if tr.isJumping then accScale = accScale * 1.25 end
+        accel = V3(
+            clamp(accel.X * accScale, -200, 200),
+            clamp(accel.Y * accScale, -200, 200),
+            clamp(accel.Z * accScale, -200, 200)
+        )
 
         return vel, accel
     end
@@ -323,9 +349,12 @@ return function(Ctx)
         local ax, ay, az = accel.X, accel.Y, accel.Z
 
         local dx, dy, dz = px - ox, py - oy, pz - oz
-        local t = msqrt(dx * dx + dy * dy + dz * dz) / speed
+        local dist = msqrt(dx * dx + dy * dy + dz * dz)
+        local t = dist / speed
 
-        for _ = 1, 8 do
+        -- Fixed-point iteration: more iterations (16 vs 8) converge tighter
+        -- on the intercept point, critical for fast or erratic targets.
+        for _ = 1, 16 do
             local tt = t + delay
             local h = 0.5 * tt * tt
             local drop = useDrop and (0.5 * gravAbs * tt * tt) or 0
@@ -561,7 +590,12 @@ return function(Ctx)
 
                     local delay = 0
                     if usePred and (vel.Magnitude > 0.01 or accel.Magnitude > 0.01) then
-                        delay = clamp(LocalPlayer:GetNetworkPing() * 0.5, 0, 0.25)
+                        local pingDelay = clamp(LocalPlayer:GetNetworkPing() * 0.5, 0, 0.25)
+                        -- Erratic targets need slightly more lead compensation:
+                        -- jitter makes the intercept point less certain, so we
+                        -- add a small buffer on top of ping-based delay.
+                        local jitter = Combat.getJitterScore and Combat.getJitterScore(player) or 0
+                        delay = clamp(pingDelay + jitter * 0.08, 0, 0.3)
                     end
 
                     local finalPos = solveIntercept(origin, part.Position, vel, accel, bs, gravAbs, useDrop, delay)

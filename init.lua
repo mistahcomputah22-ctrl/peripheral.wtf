@@ -8301,22 +8301,17 @@ local msqrt       = Ctx.Math.msqrt
             local uid = player.UserId
             local tracker = State.VelocityTracker[uid]
 
-            if not tracker then
-                tracker = {
-                    lastPosX       = hrp.Position.X,
-                    lastPosY       = hrp.Position.Y,
-                    lastPosZ       = hrp.Position.Z,
-                    lastTick       = now,
-                    smoothed       = ZERO,
-                    prevSmoothed   = ZERO,
-                    strafeDetected = false,
-                    accel          = ZERO,
-                    lastDt         = 0,
-                }
-                State.VelocityTracker[uid] = tracker
-                continue
-            end
+            local dt = now - tracker.lastTick
             if dt < 0.01 then continue end
+
+            -- Read Humanoid state for jump detection (in-air targets need
+            -- ballistic vertical prediction, not smoothed ground velocity).
+            local hum = model:FindFirstChildOfClass("Humanoid")
+            local humState = hum and hum:GetState()
+            local isJumping = humState == Enum.HumanoidStateType.Jumping
+                or humState == Enum.HumanoidStateType.Freefall
+            local grounded = hum and hum.FloorMaterial ~= Enum.Material.Air
+                and humState ~= Enum.HumanoidStateType.Freefall
 
             -- Raw velocity in scalar components (no Vector3 allocation).
             local rawVelX = (hrp.Position.X - tracker.lastPosX) / dt
@@ -8326,28 +8321,69 @@ local msqrt       = Ctx.Math.msqrt
             tracker.lastPosY = hrp.Position.Y
             tracker.lastPosZ = hrp.Position.Z
             tracker.lastTick = now
+            tracker.lastDt   = dt
 
             local prev        = tracker.smoothed
-            local alpha       = clamp(dt * 28, 0.2, 0.7)
+            -- Jitter (rapid left/right strafing) reduces smoothing so the
+            -- tracker snaps to direction changes instead of lagging behind.
+            local jitter = tracker.jitterScore or 0
+            local alpha = clamp(dt * (28 + jitter * 40), 0.25, 0.85)
             local sx = prev.X + (rawVelX - prev.X) * alpha
             local sy = prev.Y + (rawVelY - prev.Y) * alpha
             local sz = prev.Z + (rawVelZ - prev.Z) * alpha
-            tracker.lastDt    = dt
 
-            -- Horizontal speed cap: 23 studs/s, scalar magnitude.
+            -- Store instantaneous raw velocity (used when jittering or jumping).
+            tracker.rawVelX = rawVelX
+            tracker.rawVelY = rawVelY
+            tracker.rawVelZ = rawVelZ
+
+            -- Jitter score: count horizontal direction flips over the last
+            -- few samples. High score = target is strafing erratically.
+            local hDirX = rawVelX > 0.5 and 1 or (rawVelX < -0.5 and -1 or 0)
+            local hDirZ = rawVelZ > 0.5 and 1 or (rawVelZ < -0.5 and -1 or 0)
+            if tracker.lastHDirX and hDirX ~= 0 and hDirX ~= tracker.lastHDirX then
+                tracker.hDirChanges = (tracker.hDirChanges or 0) + 1
+                tracker.hDirChangeTick = now
+            end
+            if tracker.lastHDirZ and hDirZ ~= 0 and hDirZ ~= tracker.lastHDirZ then
+                tracker.hDirChanges = (tracker.hDirChanges or 0) + 1
+                tracker.hDirChangeTick = now
+            end
+            tracker.lastHDirX = hDirX
+            tracker.lastHDirZ = hDirZ
+            -- Decay jitter score over time; recent direction changes keep it high.
+            local jitterAge = now - (tracker.hDirChangeTick or 0)
+            if jitterAge < 1.0 then
+                tracker.jitterScore = clamp((tracker.hDirChanges or 0) / 6.0, 0, 1)
+            else
+                tracker.jitterScore = clamp((tracker.jitterScore or 0) - dt, 0, 1)
+                if tracker.jitterScore <= 0 then tracker.hDirChanges = 0 end
+            end
+
+            tracker.isJumping = isJumping and true or false
+            tracker.grounded  = grounded and true or false
+
+            -- Horizontal speed cap: loosen when jumping or jittering so we
+            -- don't clamp away real movement speed. Grounded walkers cap at
+            -- ~23 studs/s; jumpers and strafers can go higher.
+            local hcap = 23
+            if isJumping then hcap = 70 elseif jitter > 0.3 then hcap = 45 end
             local hmag = msqrt(sx * sx + sz * sz)
-            if hmag > 23 then
-                local s = 23 / hmag
+            if hmag > hcap then
+                local s = hcap / hmag
                 sx, sz = sx * s, sz * s
             end
-            sy = clamp(sy, -80, 80)
+            -- Vertical: jumpers keep their real vertical velocity; grounded
+            -- targets are clamped to prevent gravity noise from skewing aim.
+            local vyCap = isJumping and 160 or 80
+            sy = clamp(sy, -vyCap, vyCap)
 
             local strafeX = prev.X ~= 0 and (sx / prev.X) < -0.3
             local strafeZ = prev.Z ~= 0 and (sz / prev.Z) < -0.3
             tracker.strafeDetected = strafeX or strafeZ
 
-            if strafeX then sx = sx * 0.3 end
-            if strafeZ then sz = sz * 0.3 end
+            if strafeX then sx = sx * 0.5 end
+            if strafeZ then sz = sz * 0.5 end
 
             tracker.prevSmoothed = prev
             tracker.smoothed     = V3(sx, sy, sz)
@@ -8356,9 +8392,9 @@ local msqrt       = Ctx.Math.msqrt
             local rawAccelY = (sy - prev.Y) / dt
             local rawAccelZ = (sz - prev.Z) / dt
             tracker.accel = V3(
-                clamp(rawAccelX, -200, 200),
-                clamp(rawAccelY, -200, 200),
-                clamp(rawAccelZ, -200, 200)
+                clamp(rawAccelX, -250, 250),
+                clamp(rawAccelY, -250, 250),
+                clamp(rawAccelZ, -250, 250)
             )
         end
     end
@@ -8375,9 +8411,33 @@ local msqrt       = Ctx.Math.msqrt
         return t and t.strafeDetected or false
     end
 
+    local function getTracker(player)
+        return State.VelocityTracker[player.UserId]
+    end
+
+    local function getRawVelocity(player)
+        local t = State.VelocityTracker[player.UserId]
+        if not t then return ZERO end
+        return V3(t.rawVelX or 0, t.rawVelY or 0, t.rawVelZ or 0)
+    end
+
+    local function isTargetJumping(player)
+        local t = State.VelocityTracker[player.UserId]
+        return t and t.isJumping or false
+    end
+
+    local function getJitterScore(player)
+        local t = State.VelocityTracker[player.UserId]
+        return t and t.jitterScore or 0
+    end
+
     Combat.velTrackerConn        = velTrackerConn
     Combat.getSmoothedVelocity   = getSmoothedVelocity
+    Combat.getRawVelocity        = getRawVelocity
     Combat.isStrafing            = isStrafing
+    Combat.isTargetJumping       = isTargetJumping
+    Combat.getJitterScore        = getJitterScore
+    Combat.getTracker            = getTracker
     Combat.cleanupPrediction     = cleanupPredictionTracking
 end
 
@@ -8663,37 +8723,63 @@ return function(Ctx)
     local function resolveVelocity(player, part, origin, targetPos, bulletSpeed, usePrediction)
         if not usePrediction then return ZERO, ZERO end
 
-        local root = (part.Parent and part.Parent.PrimaryPart) or part
-        local okVelocity, direct = pcall(readAssemblyVelocity, root)
-        if not okVelocity or typeof(direct) ~= "Vector3" then direct = nil end
-
         local tr = State.VelocityTracker[player.UserId]
-        local base = direct
-        if not base and tr and tr.smoothed then base = tr.smoothed end
-        if not base then return ZERO, ZERO end
+        if not tr then return ZERO, ZERO end
+
+        -- Choose velocity source by movement type:
+        --  * Jumping: raw vertical velocity (smoothed lags behind gravity/jump force)
+        --  * Jittering/strafing: raw instantaneous velocity (smoothed lags direction flips)
+        --  * Grounded walking: smoothed velocity (stable, filters noise)
+        local useRaw = tr.isJumping or tr.jitterScore > 0.3
+        local vx, vy, vz
+        if useRaw then
+            vx, vy, vz = tr.rawVelX or 0, tr.rawVelY or 0, tr.rawVelZ or 0
+        else
+            local sm = tr.smoothed
+            vx, vy, vz = sm.X, sm.Y, sm.Z
+        end
+
+        -- Fallback to direct AssemblyLinearVelocity when tracker is cold.
+        if (vx == 0 and vy == 0 and vz == 0) then
+            local root = (part.Parent and part.Parent.PrimaryPart) or part
+            local okVelocity, direct = pcall(readAssemblyVelocity, root)
+            if okVelocity and typeof(direct) == "Vector3" then
+                vx, vy, vz = direct.X, direct.Y, direct.Z
+            else
+                return ZERO, ZERO
+            end
+        end
 
         local dx = targetPos.X - origin.X
         local dy = targetPos.Y - origin.Y
         local dz = targetPos.Z - origin.Z
         local dist = msqrt(dx * dx + dy * dy + dz * dz)
 
-        local predScale = clamp((dist - 5) / 70, 0.0, 1.0)
+        -- Prediction scale: distance-based, boosted for jumpers/jitterers
+        -- since erratic targets need more lead to compensate for solver lag.
+        local predScale = clamp((dist - 3) / 60, 0.0, 1.0)
+        if tr.isJumping then predScale = clamp(predScale + 0.25, 0, 1) end
+        if tr.jitterScore > 0.5 then predScale = clamp(predScale + 0.15, 0, 1) end
+
+        -- Higher velocity clamp for jumpers and fast strafers.
+        local vCap = tr.isJumping and 220 or (tr.jitterScore > 0.3 and 160 or 140)
         local vel = V3(
-            clamp(base.X, -120, 120),
-            clamp(base.Y, -120, 120),
-            clamp(base.Z, -120, 120)
+            clamp(vx, -vCap, vCap),
+            clamp(vy, -vCap, vCap),
+            clamp(vz, -vCap, vCap)
         ) * predScale
 
-        local accel = (tr and tr.accel) or ZERO
-        if accel ~= ZERO then
-            accel = accel * (0.35 * predScale)
-            if tr.strafeDetected then accel = accel * 0.4 end
-            accel = V3(
-                clamp(accel.X, -120, 120),
-                clamp(accel.Y, -120, 120),
-                clamp(accel.Z, -120, 120)
-            )
-        end
+        -- Acceleration: boosted when jittering (actively changing direction)
+        -- and when jumping (gravity + jump impulse).
+        local accel = tr.accel or ZERO
+        local accScale = 0.45 * predScale
+        if tr.jitterScore > 0.3 then accScale = accScale * 1.5 end
+        if tr.isJumping then accScale = accScale * 1.25 end
+        accel = V3(
+            clamp(accel.X * accScale, -200, 200),
+            clamp(accel.Y * accScale, -200, 200),
+            clamp(accel.Z * accScale, -200, 200)
+        )
 
         return vel, accel
     end
@@ -8708,9 +8794,12 @@ return function(Ctx)
         local ax, ay, az = accel.X, accel.Y, accel.Z
 
         local dx, dy, dz = px - ox, py - oy, pz - oz
-        local t = msqrt(dx * dx + dy * dy + dz * dz) / speed
+        local dist = msqrt(dx * dx + dy * dy + dz * dz)
+        local t = dist / speed
 
-        for _ = 1, 8 do
+        -- Fixed-point iteration: more iterations (16 vs 8) converge tighter
+        -- on the intercept point, critical for fast or erratic targets.
+        for _ = 1, 16 do
             local tt = t + delay
             local h = 0.5 * tt * tt
             local drop = useDrop and (0.5 * gravAbs * tt * tt) or 0
@@ -8946,7 +9035,12 @@ return function(Ctx)
 
                     local delay = 0
                     if usePred and (vel.Magnitude > 0.01 or accel.Magnitude > 0.01) then
-                        delay = clamp(LocalPlayer:GetNetworkPing() * 0.5, 0, 0.25)
+                        local pingDelay = clamp(LocalPlayer:GetNetworkPing() * 0.5, 0, 0.25)
+                        -- Erratic targets need slightly more lead compensation:
+                        -- jitter makes the intercept point less certain, so we
+                        -- add a small buffer on top of ping-based delay.
+                        local jitter = Combat.getJitterScore and Combat.getJitterScore(player) or 0
+                        delay = clamp(pingDelay + jitter * 0.08, 0, 0.3)
                     end
 
                     local finalPos = solveIntercept(origin, part.Position, vel, accel, bs, gravAbs, useDrop, delay)
