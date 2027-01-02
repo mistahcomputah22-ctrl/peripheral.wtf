@@ -116,15 +116,24 @@ return function(Ctx)
         local step  = 360 / #State.zombieList
         local angle = (tick() * globals.ZombieCircle.Speed) % 360
 
+        local circleSpeed = math.max(tonumber(globals.ZombieCircle.Speed) or 32, 8)
         for i, zombie in ipairs(State.zombieList) do
             local root = zombie and zombie:FindFirstChild("HumanoidRootPart")
             if root then
                 local rot = math.rad((angle + i * step) % 360)
-                root.CFrame = CFrame.new(
+                local target = Vector3.new(
                     pos.X + math.cos(rot) * globals.ZombieCircle.Radius,
                     pos.Y,
                     pos.Z + math.sin(rot) * globals.ZombieCircle.Radius
                 )
+                -- Drive the root with velocity instead of snapping its CFrame
+                -- every 0.15s: teleporting NPC roots flags movement heuristics.
+                local offset = target - root.Position
+                if offset.Magnitude > 0.05 then
+                    root.AssemblyLinearVelocity = offset.Unit * math.min(offset.Magnitude, circleSpeed)
+                else
+                    root.AssemblyLinearVelocity = offset * 0
+                end
             end
         end
     end
