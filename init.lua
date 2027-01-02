@@ -5671,9 +5671,9 @@ return function(Ctx)
         end
     end
 
-    -- Defer the first class resolution so it doesn't block module load; the
-    -- CharacterAdded handler above re-resolves on spawn anyway.
-    task.defer(resolvePlayerClass)
+    -- Resolve the player class during module load so features that depend on
+    -- State.playerClass work immediately; re-resolves on CharacterAdded.
+    resolvePlayerClass()
     if State.Connections.charClassConn then State.Connections.charClassConn:Disconnect() end
     State.Connections.charClassConn = LocalPlayer.CharacterAdded:Connect(function()
         task.defer(resolvePlayerClass)
