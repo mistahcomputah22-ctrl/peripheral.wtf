@@ -179,36 +179,43 @@ return function(Ctx)
         local cam = Services.Camera
         local noTextBox = not UserInputService:GetFocusedTextBox()
 
+        local fwdX, fwdZ, rgtX, rgtZ = 0, 0, 0, 0
         if cam and noTextBox then
             local camCF = cam.CFrame
             local look = camCF.LookVector
             local right = camCF.RightVector
 
-            local fwd = V3(look.X, 0, look.Z)
-            local rgt = V3(right.X, 0, right.Z)
-            if fwd.Magnitude > 0 then fwd = fwd.Unit end
-            if rgt.Magnitude > 0 then rgt = rgt.Unit end
+            local fl = msqrt(look.X * look.X + look.Z * look.Z)
+            if fl > 0 then
+                fwdX = look.X / fl
+                fwdZ = look.Z / fl
+            end
+            local rl = msqrt(right.X * right.X + right.Z * right.Z)
+            if rl > 0 then
+                rgtX = right.X / rl
+                rgtZ = right.Z / rl
+            end
 
-            if UserInputService:IsKeyDown(KC_W) then moveX += fwd.X; moveZ += fwd.Z end
-            if UserInputService:IsKeyDown(KC_S) then moveX -= fwd.X; moveZ -= fwd.Z end
-            if UserInputService:IsKeyDown(KC_D) then moveX += rgt.X; moveZ += rgt.Z end
-            if UserInputService:IsKeyDown(KC_A) then moveX -= rgt.X; moveZ -= rgt.Z end
+            if UserInputService:IsKeyDown(KC_W) then moveX += fwdX; moveZ += fwd.Z end
+            if UserInputService:IsKeyDown(KC_S) then moveX -= fwdX; moveZ -= fwd.Z end
+            if UserInputService:IsKeyDown(KC_D) then moveX += rgtX; moveZ += rgt.Z end
+            if UserInputService:IsKeyDown(KC_A) then moveX -= rgtX; moveZ -= rgt.Z end
         end
 
         if UserInputService:IsKeyDown(KC_SPACE) then moveY = 1 end
         if UserInputService:IsKeyDown(KC_LCTRL) then moveY = -1 end
 
         -- Normalize and scale to fly speed (read live so the slider works)
-        local velocity = V3(moveX, moveY, moveZ)
-        local mag = msqrt(velocity.X * velocity.X + velocity.Y * velocity.Y + velocity.Z * velocity.Z)
+        local mag = msqrt(moveX * moveX + moveY * moveY + moveZ * moveZ)
         if mag > 0 then
             local speed = globals and type(globals.Fly) == "table" and globals.Fly.Speed or 25
             if type(speed) ~= "number" or speed <= 0 then speed = 25 end
-            velocity = V3(velocity.X / mag, velocity.Y / mag, velocity.Z / mag) * speed
+            local s = speed / mag
+            -- One Vector3 per Stepped frame while moving, zero when idle. The
+            -- old path built five Vector3s every frame (fwd, rgt, velocity,
+            -- normalized velocity, assignment).
+            hrp.AssemblyLinearVelocity = V3(moveX * s, moveY * s, moveZ * s)
         end
-
-        -- Drive HRP via AssemblyLinearVelocity -- physics interpolates, no teleport
-        hrp.AssemblyLinearVelocity = V3(velocity.X, velocity.Y, velocity.Z)
     end
 
     local function connectWatchers()

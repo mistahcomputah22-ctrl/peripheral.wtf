@@ -267,6 +267,22 @@ return function(Ctx)
 
         for player, data in pairs(State.ESPObjects) do
             if not IsValidESPTarget(player, data) then continue end
+
+            -- Distance-mode pre-cull on the character root (cheap and cached):
+            -- an aim part is never more than a few studs from its root, so a
+            -- root already past max distance cannot yield an in-range part.
+            -- Skips ResolveTargetPart (up to 18 FindFirstChild + raycasts per
+            -- player on a cold part cache) before any screen/visibility work.
+            -- FOV mode deliberately skips this: it applies no max distance.
+            if not modeFOV then
+                local root = data.Root
+                if not root or not root.Parent then continue end
+                local rdx = root.Position.X - camPos.X
+                local rdy = root.Position.Y - camPos.Y
+                local rdz = root.Position.Z - camPos.Z
+                if rdx * rdx + rdy * rdy + rdz * rdz > maxDistSq then continue end
+            end
+
             local part = ResolveTargetPart(data, camPos)
             if not part then continue end
 

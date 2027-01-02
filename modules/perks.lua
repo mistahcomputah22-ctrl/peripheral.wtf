@@ -95,16 +95,14 @@ return function(Ctx)
         end
 
         local list = obj.ActivePerks
+        local seen = {}
+        for _, existing in ipairs(list) do
+            seen[existing] = true
+        end
         for _, name in ipairs(PERK_LIST) do
-            local found = false
-            for _, existing in ipairs(list) do
-                if existing == name then
-                    found = true
-                    break
-                end
-            end
-            if not found then
+            if not seen[name] then
                 list[#list + 1] = name
+                seen[name] = true
                 state.injected[#state.injected + 1] = name
             end
         end

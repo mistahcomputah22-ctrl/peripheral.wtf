@@ -132,16 +132,35 @@ return function(Ctx)
     end
 
     local savedGameSkies = {}
+    local lightingSkyDirty = true -- force one scan when skybox is first enabled
 
     -- The game's lighting controller recreates/strips Sky instances whenever
     -- it re-applies a mode, so stash map skies instead of destroying them.
+    -- Only scans Lighting when its children actually changed; otherwise the
+    -- RenderStepped lighting loop used to call Lighting:GetChildren() every
+    -- frame, allocating a fresh child array each time.
     local function hideGameSkies()
+        if not lightingSkyDirty then return end
+        lightingSkyDirty = false
         for _, child in ipairs(Lighting:GetChildren()) do
             if child:IsA("Sky") and child ~= Skybox then
                 savedGameSkies[child] = true
                 child.Parent = nil
             end
         end
+    end
+
+    local function markLightingDirty()
+        lightingSkyDirty = true
+    end
+
+    -- Re-hides skies the game adds after a mode change without scanning
+    -- Lighting every frame.
+    local function watchLighting()
+        pcall(function()
+            Lighting.ChildAdded:Connect(markLightingDirty)
+            Lighting.ChildRemoved:Connect(markLightingDirty)
+        end)
     end
 
     local function restoreGameSkies()
@@ -161,6 +180,8 @@ return function(Ctx)
         end
         applySkybox(globals.CurrentSkybox)
     end
+
+    watchLighting()
 
     local function setSkyboxEnabled(enabled, name)
         if enabled then
